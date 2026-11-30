@@ -490,7 +490,7 @@
     // Primeiro login: o perfil que o aluno preencheu no guia (config.js) entra sozinho
     const ini = CFG.PERFIL_INICIAL;
     if (!DEMO && ini && typeof ini === "object" && !(S.perfil.nome || "").trim()) {
-      const ok = {}; ["nome", "apelido", "tiktok", "meta_gmv", "meta_videos", "estilo", "cor"].forEach((k) => { if (ini[k] !== undefined && ini[k] !== null && ini[k] !== "") ok[k] = ini[k]; });
+      const ok = {}; ["nome", "apelido", "tiktok", "meta_gmv", "meta_videos", "estilo", "cor", "divisao"].forEach((k) => { if (ini[k] !== undefined && ini[k] !== null && ini[k] !== "") ok[k] = ini[k]; });
       if (Object.keys(ok).length) { try { await API.salvarPerfil(ok); Object.assign(S.perfil, ok); } catch (_) {} }
     }
     aplicarAparencia(S.perfil.estilo, S.perfil.cor, S.perfil.cor_custom);
@@ -594,10 +594,23 @@
     const esfriando = l.filter((x) => x.tend === "Esfriando").sort((a, b) => (b.b - b.a) - (a.b - a.a)).slice(0, 3);
     return { principais, apostas, esfriando, ids };
   }
-  // Plano do dia pela meta: 40% principais, 40% com vendas (apostas primeiro), 20% testes
+  // Divisão do dia (Meu perfil): % de principais (campeões), com vendas (completam o GMV) e testes
+  const DIVISOES = [
+    { v: "40-40-20", t: "Equilibrado: 40% principais, 40% com vendas, 20% testes" },
+    { v: "60-25-15", t: "Foco no campeão: 60% principais, 25% com vendas, 15% testes" },
+    { v: "50-30-20", t: "50% principais, 30% com vendas, 20% testes" },
+    { v: "30-40-30", t: "Mais testes: 30% principais, 40% com vendas, 30% testes" }
+  ];
+  function divisaoDia() {
+    const m = String((S.perfil && S.perfil.divisao) || "").match(/^(\d{1,3})-(\d{1,3})-(\d{1,3})$/);
+    const d = m ? [+m[1], +m[2], +m[3]] : [40, 40, 20];
+    return d[0] + d[1] + d[2] === 100 ? d : [40, 40, 20];
+  }
+  const fraseDivisao = () => { const [a, b, c] = divisaoDia(); return `${a}% nos principais, ${b}% em produtos que já venderam e completam o GMV (os que estão acelerando primeiro) e ${c}% em testes.`; };
+  // Plano do dia pela meta e pela divisão de Meu perfil (com vendas: apostas primeiro)
   function planoDoDia(an, f) {
-    const N = Math.max(1, +S.perfil.meta_videos || 15);
-    const nP = Math.round(N * .4), nC = Math.round(N * .4), nT = N - nP - nC;
+    const N = Math.max(1, +S.perfil.meta_videos || 15), [dp, dc] = divisaoDia();
+    const nP = Math.min(N, Math.round(N * dp / 100)), nC = Math.min(N - nP, Math.round(N * dc / 100)), nT = N - nP - nC;
     const prin = []; for (let k = 0; k < nP && f.principais.length; k++) prin.push({ produto: f.principais[k % f.principais.length].nome, bloco: "principal" });
     const usados = new Set(f.principais.map((x) => x.chave));
     const filaC = [...f.apostas, ...an.lista.filter((x) => !x.esgotado && !usados.has(x.chave) && !f.apostas.includes(x) && x.tend !== "Esfriando")];
@@ -923,7 +936,7 @@
     const PLANO = `<div class="plano-hoje">
         <div class="card"><div class="card-topo"><h2>Plano dos ${plano.N} vídeos de hoje</h2><span class="espaco"></span><button class="btn sec pequeno" type="button" data-acao="sug-copiar" data-dia="${hojeISO()}" title="Copia o plano para colar no Claude na hora de agendar">Copiar pro Claude</button><button class="btn pequeno" type="button" data-acao="lancar-plano"${vids.length >= plano.N ? " disabled" : ""}>${vids.length ? "Completar o dia" : "Lançar no dia"}</button></div>
           <div class="plano-colunas">${blocoPlano("Principais", plano.prin, plano.nP, stPlano)}${blocoPlano("Com vendas", plano.com, plano.nC, stPlano)}${blocoPlano("Testes", plano.testes, plano.nT, stPlano)}</div>
-          <p class="frase">40% nos principais, 40% em produtos que já venderam (os que estão acelerando primeiro) e 20% em testes. Mude a meta de vídeos em Meu perfil.</p></div>
+          <p class="frase">${fraseDivisao()} Mude a meta de vídeos e a divisão em Meu perfil.</p></div>
         <div class="card agenda-hoje"><div class="card-topo"><h2>Na agenda de hoje</h2>${vids.length ? `<span class="sub">${kv.resumo.replace(/^postados?/, `${kv.val} postados`)}</span>` : ""}<span class="espaco"></span><button class="link" type="button" data-tela="videos">Abrir Vídeos</button></div>
           ${vids.length ? `<ul class="dia-videos">${vids.map(linhaVideo).join("")}</ul>` : '<p class="vazio">Use "Lançar no dia" para criar a lista com horários.</p>'}</div>
       </div>`;
@@ -950,7 +963,7 @@
     return `<div class="plano-bloco"><h3>${titulo} · ${n}</h3><ul class="lista-foco">${l.map((x) => { const st = stDe ? stDe(x.produto) : "";
       return `<li class="${st === "postado" ? "feito" : ""}" title="${esc(x.produto)}"><span class="nome">${esc(x.produto)}</span><span>${st ? `<span class="st st-${st}">${ROT_ST[st]}</span>` : x.tag ? `<span class="selo ${x.tag === "Novo" ? "novo" : x.tag === "Acelerando" ? "sobe" : "alerta"}">${esc(x.tag)}</span>` : ""}</span></li>`; }).join("")}</ul>${falta > 0 ? `<p class="vazio">Faltam ${falta}: ${titulo === "Testes" ? "cadastre amostras em Amostras" : "importe mais pedidos ou escolha produtos novos"}.</p>` : ""}</div>`;
   }
-  // Sugestão do dia: os N vídeos (meta de Meu perfil) divididos 40% principais, 40% com vendas, 20% testes
+  // Sugestão do dia: os N vídeos (meta de Meu perfil) na divisão de Meu perfil
   // Texto da Sugestão do dia para colar no Claude na hora de agendar (skill agendar-tiktok-shop)
   function textoSugestao(dia) {
     const sug = sugestaoDia(), ROT = { principal: "Principais", com_vendas: "Com vendas", teste: "Testes" };
@@ -1319,6 +1332,7 @@
         ${API.transcrever ? `<div><label class="lbl" for="pSupadata">Chave da Supadata <small>para transcrever os vídeos da aba Criar</small></label><input class="inp" id="pSupadata" type="password" autocomplete="off" spellcheck="false" placeholder="sd_..." value="${esc(p.supadata_key || "")}"><p class="frase" style="margin:6px 0 0">Conta grátis em <a href="https://supadata.ai" target="_blank" rel="noopener">supadata.ai</a> (100 por mês). No painel deles, abra API Keys e copie a chave. Fica guardada só no seu banco.</p></div>` : ""}
         <div class="dupla"><div><label class="lbl" for="pMetaG">Quanto quero vender no mês (R$)</label><input class="inp" id="pMetaG" type="number" min="0" step="500" value="${esc(p.meta_gmv || "")}" placeholder="ex.: 30000"></div>
           <div><label class="lbl" for="pMetaV">Vídeos por dia</label><input class="inp" id="pMetaV" type="number" min="1" max="60" value="${esc(p.meta_videos || 15)}"></div></div>
+        <div><label class="lbl" for="pDiv">Divisão do dia <small>usada na Sugestão do dia, no Plano e no agendamento</small></label><select class="inp" id="pDiv">${DIVISOES.map((d) => `<option value="${d.v}"${divisaoDia().join("-") === d.v ? " selected" : ""}>${d.t}</option>`).join("")}</select><p class="frase" id="pDivEx" style="margin:6px 0 0"></p></div>
         ${sug ? `<div class="sugestao"><span class="rot">Sugestão pelo seu crescimento</span><div class="meta-num">${real(sug.valor)}</div><p class="frase">${esc(sug.motivo)}</p><button class="btn sec pequeno" type="button" id="pUsarSug">Usar a sugestão</button></div>` : `<p class="frase">Depois que você importar seus pedidos, o painel sugere uma meta pelo seu crescimento.</p>`}
         <div><button class="btn" type="submit">Salvar</button></div>
       </form></div>
@@ -1330,13 +1344,18 @@
     S.ap = { estilo: normEstilo(p.estilo || document.documentElement.dataset.estilo), cor: normPaleta(p.cor || document.documentElement.dataset.paleta), custom: normCustom(p.cor_custom) };
     desenharAparencia();
     const u = $("#pUsarSug"); if (u) u.addEventListener("click", () => { $("#pMetaG").value = sug.valor; toast("Sugestão colocada. Clique em Salvar."); });
+    const exDiv = () => { const n = Math.min(60, Math.max(1, parseInt($("#pMetaV").value, 10) || 15)), [a, b] = $("#pDiv").value.split("-").map(Number), x = Math.min(n, Math.round(n * a / 100)), y = Math.min(n - x, Math.round(n * b / 100)); $("#pDivEx").textContent = `Com ${n} vídeos por dia: ${x} principais, ${y} com vendas e ${n - x - y} testes.`; };
+    exDiv(); $("#pDiv").addEventListener("change", exDiv); $("#pMetaV").addEventListener("input", exDiv);
     $("#formPerfil").addEventListener("submit", async (e) => {
       e.preventDefault();
       let tk = $("#pTiktok").value.trim(); if (tk && tk[0] !== "@") tk = "@" + tk;
       const sd = $("#pSupadata"), extra = sd ? { supadata_key: sd.value.trim().slice(0, 200) || null } : {};
       const novo = { ...extra, nome: $("#pNome").value.trim().slice(0, 120), apelido: $("#pApelido").value.trim().slice(0, 40), tiktok: tk.slice(0, 60),
         meta_videos: Math.min(60, Math.max(1, parseInt($("#pMetaV").value, 10) || 15)), meta_gmv: Number($("#pMetaG").value) || null };
-      try { await API.salvarPerfil(novo); Object.assign(S.perfil, novo); montarMenu(); toast("Perfil salvo."); } catch (er) { toast(traduz(er), true); }
+      try { await API.salvarPerfil(novo); Object.assign(S.perfil, novo); montarMenu(); } catch (er) { toast(traduz(er), true); return; }
+      const div = $("#pDiv").value;
+      if (div !== (S.perfil.divisao || "40-40-20")) { try { await API.salvarPerfil({ divisao: div }); S.perfil.divisao = div; } catch (er) { toast(traduz(er), true); return; } }
+      toast("Perfil salvo.");
     });
   }
 
