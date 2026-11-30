@@ -490,7 +490,7 @@
     // Primeiro login: o perfil que o aluno preencheu no guia (config.js) entra sozinho
     const ini = CFG.PERFIL_INICIAL;
     if (!DEMO && ini && typeof ini === "object" && !(S.perfil.nome || "").trim()) {
-      const ok = {}; ["nome", "apelido", "tiktok", "meta_gmv", "meta_videos", "estilo", "cor", "divisao"].forEach((k) => { if (ini[k] !== undefined && ini[k] !== null && ini[k] !== "") ok[k] = ini[k]; });
+      const ok = {}; ["nome", "apelido", "tiktok", "meta_gmv", "meta_videos", "estilo", "cor", "divisao", "max_produto"].forEach((k) => { if (ini[k] !== undefined && ini[k] !== null && ini[k] !== "") ok[k] = ini[k]; });
       if (Object.keys(ok).length) { try { await API.salvarPerfil(ok); Object.assign(S.perfil, ok); } catch (_) {} }
     }
     aplicarAparencia(S.perfil.estilo, S.perfil.cor, S.perfil.cor_custom);
@@ -606,14 +606,27 @@
     const d = m ? [+m[1], +m[2], +m[3]] : [40, 40, 20];
     return d[0] + d[1] + d[2] === 100 ? d : [40, 40, 20];
   }
+  // Vídeos do mesmo produto por dia (Meu perfil): 0 = sem limite
+  const maxProduto = () => { const n = parseInt(S.perfil && S.perfil.max_produto, 10); return n >= 1 && n <= 5 ? n : 0; };
   const fraseDivisao = () => { const [a, b, c] = divisaoDia(); return `${a}% nos principais, ${b}% em produtos que já venderam e completam o GMV (os que estão acelerando primeiro) e ${c}% em testes.`; };
   // Plano do dia pela meta e pela divisão de Meu perfil (com vendas: apostas primeiro)
   function planoDoDia(an, f) {
     const N = Math.max(1, +S.perfil.meta_videos || 15), [dp, dc] = divisaoDia();
     const nP = Math.min(N, Math.round(N * dp / 100)), nC = Math.min(N - nP, Math.round(N * dc / 100)), nT = N - nP - nC;
-    const prin = []; for (let k = 0; k < nP && f.principais.length; k++) prin.push({ produto: f.principais[k % f.principais.length].nome, bloco: "principal" });
-    const usados = new Set(f.principais.map((x) => x.chave));
-    const filaC = [...f.apostas, ...an.lista.filter((x) => !x.esgotado && !usados.has(x.chave) && !f.apostas.includes(x) && x.tend !== "Esfriando")];
+    const m = maxProduto(), prin = [];
+    if (!m) { for (let k = 0; k < nP && f.principais.length; k++) prin.push({ produto: f.principais[k % f.principais.length].nome, bloco: "principal" }); }
+    else {
+      // no máximo m vídeos do mesmo produto: completa com os próximos que mais dão comissão (sem os que estão esfriando)
+      const pool = [...f.principais], cnt = new Map();
+      const extras = an.lista.filter((x) => !x.esgotado && !f.ids.has(x.chave) && x.tend !== "Esfriando");
+      while (prin.length < nP) {
+        let pos = false;
+        for (const x of pool) { if (prin.length >= nP) break; if ((cnt.get(x.chave) || 0) < m) { prin.push({ produto: x.nome, bloco: "principal" }); cnt.set(x.chave, (cnt.get(x.chave) || 0) + 1); pos = true; } }
+        if (!pos) { const e = extras.shift(); if (!e) break; pool.push(e); }
+      }
+    }
+    const usados = new Set([...f.principais.map((x) => x.chave), ...an.lista.filter((x) => prin.some((y) => y.produto === x.nome)).map((x) => x.chave)]);
+    const filaC = [...f.apostas.filter((x) => !usados.has(x.chave)), ...an.lista.filter((x) => !x.esgotado && !usados.has(x.chave) && !f.apostas.includes(x) && x.tend !== "Esfriando")];
     const com = filaC.slice(0, nC).map((x) => ({ produto: x.nome, bloco: "com_vendas", tag: x.tend === "Novo" || x.tend === "Acelerando" ? x.tend : "" }));
     const testes = S.amostras.filter((a) => a.decisao === "testando").sort((a, b) => String(a.prazo_postar || "9").localeCompare(String(b.prazo_postar || "9"))).slice(0, nT).map((a) => ({ produto: a.produto, bloco: "teste", tag: a.prazo_postar ? `postar até ${dataBR(a.prazo_postar)}` : "amostra" }));
     return { N, nP, nC, nT, prin, com, testes };
@@ -936,7 +949,7 @@
     const PLANO = `<div class="plano-hoje">
         <div class="card"><div class="card-topo"><h2>Plano dos ${plano.N} vídeos de hoje</h2><span class="espaco"></span><button class="btn sec pequeno" type="button" data-acao="sug-copiar" data-dia="${hojeISO()}" title="Copia o plano para colar no Claude na hora de agendar">Copiar pro Claude</button><button class="btn pequeno" type="button" data-acao="lancar-plano"${vids.length >= plano.N ? " disabled" : ""}>${vids.length ? "Completar o dia" : "Lançar no dia"}</button></div>
           <div class="plano-colunas">${blocoPlano("Principais", plano.prin, plano.nP, stPlano)}${blocoPlano("Com vendas", plano.com, plano.nC, stPlano)}${blocoPlano("Testes", plano.testes, plano.nT, stPlano)}</div>
-          <p class="frase">${fraseDivisao()} Mude a meta de vídeos e a divisão em Meu perfil.</p></div>
+          <p class="frase">${fraseDivisao()} ${maxProduto() === 1 ? "Um vídeo por produto, sem repetir." : maxProduto() ? `No máximo ${maxProduto()} vídeos do mesmo produto.` : ""} Mude a meta de vídeos e a divisão em Meu perfil.</p></div>
         <div class="card agenda-hoje"><div class="card-topo"><h2>Na agenda de hoje</h2>${vids.length ? `<span class="sub">${kv.resumo.replace(/^postados?/, `${kv.val} postados`)}</span>` : ""}<span class="espaco"></span><button class="link" type="button" data-tela="videos">Abrir Vídeos</button></div>
           ${vids.length ? `<ul class="dia-videos">${vids.map(linhaVideo).join("")}</ul>` : '<p class="vazio">Use "Lançar no dia" para criar a lista com horários.</p>'}</div>
       </div>`;
@@ -968,6 +981,7 @@
   function textoSugestao(dia) {
     const sug = sugestaoDia(), ROT = { principal: "Principais", com_vendas: "Com vendas", teste: "Testes" };
     const linhas = [`Sugestão do dia do meu painel, para ${dataBR(dia)} (${dia})`, `Vídeos por dia: ${sug.N}${sug.comecando ? " (começando: todos de teste)" : ` (${sug.nP} principais, ${sug.nC} com vendas, ${sug.nT} testes)`}`];
+    if (maxProduto()) linhas.push(maxProduto() === 1 ? "Um vídeo por produto no dia (não repetir produto)." : `No máximo ${maxProduto()} vídeos do mesmo produto no dia.`);
     if (temContas() && !verTodos()) linhas.push(`Perfil do TikTok: ${nomeConta(S.conta)}`);
     ["principal", "com_vendas", "teste"].forEach((b) => {
       const l = sug.lista.filter((x) => x.bloco === b); if (!l.length) return;
@@ -1333,6 +1347,7 @@
         <div class="dupla"><div><label class="lbl" for="pMetaG">Quanto quero vender no mês (R$)</label><input class="inp" id="pMetaG" type="number" min="0" step="500" value="${esc(p.meta_gmv || "")}" placeholder="ex.: 30000"></div>
           <div><label class="lbl" for="pMetaV">Vídeos por dia</label><input class="inp" id="pMetaV" type="number" min="1" max="60" value="${esc(p.meta_videos || 15)}"></div></div>
         <div><label class="lbl" for="pDiv">Divisão do dia <small>usada na Sugestão do dia, no Plano e no agendamento</small></label><select class="inp" id="pDiv">${DIVISOES.map((d) => `<option value="${d.v}"${divisaoDia().join("-") === d.v ? " selected" : ""}>${d.t}</option>`).join("")}</select><p class="frase" id="pDivEx" style="margin:6px 0 0"></p></div>
+        <div><label class="lbl" for="pMaxP">Vídeos do mesmo produto por dia <small>repetir muito o mesmo produto pode confundir o algoritmo</small></label><select class="inp" id="pMaxP">${[[0, "Sem limite (os principais repetem)"], [1, "1 por produto: não repetir"], [2, "No máximo 2"], [3, "No máximo 3"]].map(([v, t]) => `<option value="${v}"${maxProduto() === v ? " selected" : ""}>${t}</option>`).join("")}</select></div>
         ${sug ? `<div class="sugestao"><span class="rot">Sugestão pelo seu crescimento</span><div class="meta-num">${real(sug.valor)}</div><p class="frase">${esc(sug.motivo)}</p><button class="btn sec pequeno" type="button" id="pUsarSug">Usar a sugestão</button></div>` : `<p class="frase">Depois que você importar seus pedidos, o painel sugere uma meta pelo seu crescimento.</p>`}
         <div><button class="btn" type="submit">Salvar</button></div>
       </form></div>
@@ -1353,8 +1368,10 @@
       const novo = { ...extra, nome: $("#pNome").value.trim().slice(0, 120), apelido: $("#pApelido").value.trim().slice(0, 40), tiktok: tk.slice(0, 60),
         meta_videos: Math.min(60, Math.max(1, parseInt($("#pMetaV").value, 10) || 15)), meta_gmv: Number($("#pMetaG").value) || null };
       try { await API.salvarPerfil(novo); Object.assign(S.perfil, novo); montarMenu(); } catch (er) { toast(traduz(er), true); return; }
-      const div = $("#pDiv").value;
-      if (div !== (S.perfil.divisao || "40-40-20")) { try { await API.salvarPerfil({ divisao: div }); S.perfil.divisao = div; } catch (er) { toast(traduz(er), true); return; } }
+      const div = $("#pDiv").value, mx = +$("#pMaxP").value || 0, extra2 = {};
+      if (div !== (S.perfil.divisao || "40-40-20")) extra2.divisao = div;
+      if (mx !== maxProduto()) extra2.max_produto = mx;
+      if (Object.keys(extra2).length) { try { await API.salvarPerfil(extra2); Object.assign(S.perfil, extra2); } catch (er) { toast(traduz(er), true); return; } }
       toast("Perfil salvo.");
     });
   }

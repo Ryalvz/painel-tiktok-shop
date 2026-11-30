@@ -196,5 +196,8 @@ create index if not exists pedidos_user_conta on public.pedidos (user_id, conta)
 -- Divisão do dia (Meu perfil): % de principais, com vendas e testes. Padrão 40-40-20.
 alter table public.perfis add column if not exists divisao text not null default '40-40-20' check (divisao ~ '^[0-9]{1,3}-[0-9]{1,3}-[0-9]{1,3}$');
 
+-- Vídeos do mesmo produto por dia (Meu perfil). 0 = sem limite, 1 = não repetir produto.
+alter table public.perfis add column if not exists max_produto smallint not null default 0 check (max_produto between 0 and 5);
+
 -- Avisa o Supabase que as colunas mudaram (sem isso o painel pode dizer "column ... schema cache")
 notify pgrst, 'reload schema';
