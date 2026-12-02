@@ -1611,6 +1611,16 @@
   /* ---------- CRIAR (modelar copy) ---------- */
   const MUDA = [["gancho", "Gancho", "a primeira frase, que para o dedo"], ["jeito", "Jeito de falar", "as palavras e o ritmo, pro meu jeito"], ["historia", "História", "a situação contada no meio"], ["dor", "Dor de abertura", "o problema que abre o vídeo"], ["oferta", "Oferta", "preço, condição e motivo pra comprar agora"], ["antecipacao", "Antecipação e curiosidade", "gancho forte e descoberta guardada até o fim"]];
   const autorDo = (link) => { const m = String(link || "").match(/@([\w.]+)/); return m ? "@" + m[1] : ""; };
+  // Lista da aba Criar agrupada pelo produto para o qual a copy foi modelada (quem não tem produto fica no fim)
+  function listaRefsAgrupada(lista) {
+    const item = (x) => `<li><button type="button" data-acao="ref" data-id="${esc(x.id)}" aria-pressed="${x.id === S.refSel}">${x.gravado_em ? '<span class="selo">Gravada</span>' : x.copy ? '<span class="selo sobe">A gravar</span>' : '<span class="selo">Sem copy</span>'}<b>${esc(tituloDa(x))}</b>${x.autor ? `<small>${esc(x.autor)}</small>` : ""}</button></li>`;
+    if (!lista.length) return '<li><p class="vazio">Nenhuma referência aqui. Cole o link e o texto de um vídeo que vendeu.</p></li>';
+    if (!lista.some((x) => x.produto)) return lista.map(item).join("");
+    const g = new Map(); lista.forEach((x) => { const k = x.produto || ""; if (!g.has(k)) g.set(k, []); g.get(k).push(x); });
+    const ks = [...g.keys()].sort((a, b) => (!a) - (!b) || a.localeCompare(b, "pt-BR"));
+    return ks.map((k) => { const l = g.get(k), falta = l.filter((x) => x.copy && !x.gravado_em).length, ok = l.filter((x) => x.gravado_em).length;
+      return `<li class="refs-grupo"><p><b>${k ? esc(k.slice(0, 70)) : "Sem produto definido"}</b><span>${falta ? `${falta} a gravar` : ""}${falta && ok ? " · " : ""}${ok ? `${ok} ${ok === 1 ? "gravada" : "gravadas"}` : ""}</span></p></li>${l.map(item).join("")}`; }).join("");
+  }
   // produto escolhido no passo 1 da aba Criar (para qual produto a copy foi modelada)
   const prodModelado = () => { const f = S.refForm || {}; return String((f.modo === "meu" ? f.produto : f.modo === "outro" ? f.outro : f.mesmo) || "").trim().slice(0, 300); };
   const tituloDa = (r) => r.titulo || (r.texto ? r.texto.split(/\s+/).slice(0, 12).join(" ") + "…" : "Referência TikTok Shop");
@@ -1750,7 +1760,7 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
           <div class="chips" style="margin:14px 0 10px"><button class="chip" type="button" data-acao="ref-filtro" data-v="" aria-pressed="${!S.refFiltro}">Todas</button><button class="chip" type="button" data-acao="ref-filtro" data-v="prontas" aria-pressed="${S.refFiltro === "prontas"}">Com copy pronta (${prontas})</button><button class="chip" type="button" data-acao="ref-filtro" data-v="gravar" aria-pressed="${S.refFiltro === "gravar"}">A gravar (${aGravar})</button><button class="chip" type="button" data-acao="ref-filtro" data-v="gravadas" aria-pressed="${S.refFiltro === "gravadas"}">Gravadas (${gravadas})</button></div>
           ${prodsRef.length ? `<select class="inp" id="refProdFiltro" style="margin-bottom:8px" aria-label="Filtrar por produto modelado"><option value="">Todos os produtos</option>${prodsRef.map((n) => `<option${n === S.refProd ? " selected" : ""}>${esc(n)}</option>`).join("")}</select>` : ""}
           <input class="inp" id="refBusca" type="search" placeholder="Buscar" value="${esc(S.refBusca || "")}">
-          <ul class="refs">${lista.map((x) => `<li><button type="button" data-acao="ref" data-id="${esc(x.id)}" aria-pressed="${x.id === S.refSel}">${x.gravado_em ? '<span class="selo">Gravada</span>' : x.copy ? '<span class="selo sobe">Copy pronta</span>' : ""}<b>${esc(tituloDa(x))}</b><small>${x.produto ? "Para: " + esc(x.produto.slice(0, 50)) + (x.autor ? " · " : "") : ""}${esc(x.autor || "")}</small></button></li>`).join("") || '<li><p class="vazio">Nenhuma referência ainda. Cole o link e o texto de um vídeo que vendeu.</p></li>'}</ul>
+          <ul class="refs">${listaRefsAgrupada(lista)}</ul>
         </div>
         <div class="criar-dir">${r ? `
           <div class="card"><div class="card-topo"><h2>${esc(tituloDa(r))}</h2>${r.copy ? '<span class="espaco"></span><button class="btn pequeno" type="button" data-acao="ver-roteiro">Ver roteiro de gravação</button>' : ""}</div>
@@ -1797,9 +1807,10 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
     const rpf = $("#refProdFiltro"); if (rpf) rpf.addEventListener("change", () => { S.refProd = rpf.value; telaCriar(el); });
     $("#refBusca").addEventListener("input", (e) => { S.refBusca = e.target.value; clearTimeout(telaCriar.t); telaCriar.t = setTimeout(() => telaCriar(el).then(() => { const b = $("#refBusca"); b.focus(); b.setSelectionRange(b.value.length, b.value.length); }), 250); });
     if (r) {
-      const p = $("#refProduto"); if (p) p.addEventListener("change", () => { S.refForm.produto = p.value; });
-      const pm = $("#refMesmo"); if (pm) pm.addEventListener("input", () => { S.refForm.mesmo = pm.value.trim(); });
-      const o = $("#refOutro"); if (o) o.addEventListener("input", () => { S.refForm.outro = o.value; });
+      const guardaProd = async () => { const pm2 = prodModelado(); if (!r.copy || !pm2 || pm2 === r.produto) return; r.produto = pm2; try { await API.salvarReferencia(r); toast(`Copy guardada em "${pm2.slice(0, 40)}".`); telaCriar(el); } catch (er) { toast(traduz(er), true); } };
+      const p = $("#refProduto"); if (p) p.addEventListener("change", () => { S.refForm.produto = p.value; guardaProd(); });
+      const pm = $("#refMesmo"); if (pm) { pm.addEventListener("input", () => { S.refForm.mesmo = pm.value.trim(); }); pm.addEventListener("change", guardaProd); }
+      const o = $("#refOutro"); if (o) { o.addEventListener("input", () => { S.refForm.outro = o.value; }); o.addEventListener("change", guardaProd); }
       $("#refSabe").addEventListener("input", (e) => { S.refForm.sabe = e.target.value; });
       $$("[data-muda]").forEach((c) => c.addEventListener("change", () => { S.refForm.muda[c.dataset.muda] = c.checked; }));
     }
