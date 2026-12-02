@@ -1611,15 +1611,10 @@
   /* ---------- CRIAR (modelar copy) ---------- */
   const MUDA = [["gancho", "Gancho", "a primeira frase, que para o dedo"], ["jeito", "Jeito de falar", "as palavras e o ritmo, pro meu jeito"], ["historia", "História", "a situação contada no meio"], ["dor", "Dor de abertura", "o problema que abre o vídeo"], ["oferta", "Oferta", "preço, condição e motivo pra comprar agora"], ["antecipacao", "Antecipação e curiosidade", "gancho forte e descoberta guardada até o fim"]];
   const autorDo = (link) => { const m = String(link || "").match(/@([\w.]+)/); return m ? "@" + m[1] : ""; };
-  // Lista da aba Criar agrupada pelo produto para o qual a copy foi modelada (quem não tem produto fica no fim)
-  function listaRefsAgrupada(lista) {
-    const item = (x) => `<li><button type="button" data-acao="ref" data-id="${esc(x.id)}" aria-pressed="${x.id === S.refSel}">${x.gravado_em ? '<span class="selo">Gravada</span>' : x.copy ? '<span class="selo sobe">A gravar</span>' : '<span class="selo">Sem copy</span>'}<b>${esc(tituloDa(x))}</b>${x.autor ? `<small>${esc(x.autor)}</small>` : ""}</button></li>`;
+  // Lista corrida da aba Criar (o produto só separa quando é escolhido no seletor de cima)
+  function listaRefs(lista) {
     if (!lista.length) return '<li><p class="vazio">Nenhuma referência aqui. Cole o link e o texto de um vídeo que vendeu.</p></li>';
-    if (!lista.some((x) => x.produto)) return lista.map(item).join("");
-    const g = new Map(); lista.forEach((x) => { const k = x.produto || ""; if (!g.has(k)) g.set(k, []); g.get(k).push(x); });
-    const ks = [...g.keys()].sort((a, b) => (!a) - (!b) || a.localeCompare(b, "pt-BR"));
-    return ks.map((k) => { const l = g.get(k), falta = l.filter((x) => x.copy && !x.gravado_em).length, ok = l.filter((x) => x.gravado_em).length;
-      return `<li class="refs-grupo"><p><b>${k ? esc(k.slice(0, 70)) : "Sem produto definido"}</b><span>${falta ? `${falta} a gravar` : ""}${falta && ok ? " · " : ""}${ok ? `${ok} ${ok === 1 ? "gravada" : "gravadas"}` : ""}</span></p></li>${l.map(item).join("")}`; }).join("");
+    return lista.map((x) => `<li><button type="button" data-acao="ref" data-id="${esc(x.id)}" aria-pressed="${x.id === S.refSel}">${x.gravado_em ? '<span class="selo">Gravada</span>' : x.copy ? '<span class="selo sobe">A gravar</span>' : '<span class="selo">Sem copy</span>'}<b>${esc(tituloDa(x))}</b>${x.autor ? `<small>${esc(x.autor)}</small>` : ""}</button></li>`).join("");
   }
   // produto escolhido no passo 1 da aba Criar (para qual produto a copy foi modelada)
   const prodModelado = () => { const f = S.refForm || {}; return String((f.modo === "meu" ? f.produto : f.modo === "outro" ? f.outro : f.mesmo) || "").trim().slice(0, 300); };
@@ -1672,42 +1667,73 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
     const corpo = linhas.slice(a, b);
     const ganchos = []; const g = linhas.findIndex(eGanchos);
     if (g >= 0) for (let k = g + 1; k < linhas.length && ganchos.length < 3; k++) { const l = linhas[k]; if (!l) continue; if (eFim(l)) break; ganchos.push(l.replace(/^\s*[-•\d.)]+\s*/, "")); }
-    const marcaCena = (l) => /^CENA\s*\d+\b/i.test(l), marcaParte = (l) => /^\[[^\]]{2,60}\]$/.test(l) || /^\d+\s*[.)-]\s*[A-ZÁÉÍÓÚÂÊÔÃÕÇ][A-ZÁÉÍÓÚÂÊÔÃÕÇ0-9 +/,-]{2,50}:?$/.test(l) || /^[A-ZÁÉÍÓÚÂÊÔÃÕÇ][A-ZÁÉÍÓÚÂÊÔÃÕÇ +/-]{3,40}:$/.test(l);
+    const marcaCena = (l) => /^CENA\s*\d+\b/i.test(l), marcaParte = (l) => !/^(FALA|[ÁA]UDIO|IMAGEM|CENA|TELA|VISUAL|TEXTO NA TELA|PERSONAGEM\s*\w{1,2})\s*:$/i.test(l) && (/^\[[^\]]{2,60}\]$/.test(l) || /^\d+\s*[.)-]\s*[A-ZÁÉÍÓÚÂÊÔÃÕÇ][A-ZÁÉÍÓÚÂÊÔÃÕÇ0-9 +/,-]{2,50}:?$/.test(l) || /^[A-ZÁÉÍÓÚÂÊÔÃÕÇ][A-ZÁÉÍÓÚÂÊÔÃÕÇ +/-]{3,40}:$/.test(l));
     const meta = (l) => /\b(palavras|segundos)\b.*(\d)/i.test(l) && /(fala lida|total|preenchendo|deve fechar|contagem)/i.test(l);
     const cenas = []; let atual = null;
+    // "Opção 1: ..." dentro de uma CENA são opções daquela cena (6 ganchos, um corpo só)
+    const reOpcao = /^(?:OP[CÇ][AÃ]O|VARIA[CÇ][AÃ]O|VERS[AÃ]O)\s*(?:\d{1,2}|[A-H])\s*[:.)–—-]\s*(.*)$/i, temCena = corpo.some(marcaCena);
     const temMarca = corpo.some((l) => marcaCena(l) || marcaParte(l));
-    const nova = (nome) => { atual = { parte: nome, fala: [], imagem: [], texto: [], vozes: [] }; cenas.push(atual); quem = ""; };
+    const nova = (nome) => { atual = { parte: nome, fala: [], imagem: [], texto: [], vozes: [], opcoes: [] }; cenas.push(atual); quem = ""; modo = "fala"; };
     // PERSONAGEM 1: / PERSONAGEM 2 (mãe): separa as falas de cada um
-    let quem = "";
-    const rePers = /^(PERSONAGEM\s*\d{1,2}|P\d{1,2})\s*(\(([^)]{1,30})\))?\s*:\s*(.*)$/i;
-    const nomePers = (m) => { const n = m[1].replace(/^P(\d)/i, "Personagem $1").replace(/\s+/g, " ").replace(/^personagem/i, "Personagem"); return m[3] ? `${n} (${m[3].trim()})` : n; };
-    const poeFala = (t) => { let m; if ((m = t.match(rePers))) { quem = nomePers(m); t = m[4]; if (!t) return; } atual.fala.push(t); atual.vozes.push({ q: quem, t }); };
+    let quem = "", modo = "fala";
+    const rePers = /^(PERSONAGEM\s*(?:\d{1,2}|[A-D](?![\wÀ-ú]))|P\d{1,2})\s*(\(([^)]{1,30})\))?\s*:\s*(.*)$/i;
+    const nomePers = (m) => { const n = m[1].replace(/^P(\d)/i, "Personagem $1").replace(/\s+/g, " ").replace(/^personagem\s*(\w+)/i, (_, x) => "Personagem " + x.toUpperCase()); return m[3] ? `${n} (${m[3].trim()})` : n; };
+    // (Personagem A, fone na mão) "fala" (B) "fala": marcas no meio do texto. A letra sozinha só vale se a copy nomear personagem.
+    const reMarca = /(^|[\s"”“.!?])\(\s*(?:(personagem)\s*([A-D]|\d{1,2})|([A-D]))\s*(?:[,:–-]\s*([^)]{1,120}))?\)\s*:?\s*/gi;
+    const temPers = /\(\s*personagem\s*(?:[A-D]|\d{1,2})\s*[,):–-]/i.test(txt) || /^\W*personagem\s*[A-D]\b/im.test(txt) || (/\(A\)/.test(txt) && /\(B\)/.test(txt));
+    const solta = (t) => { const v = t.trim(), m = v.match(/^["“]([^"“”]*)["”]$/); return m ? m[1].trim() : v; };
+    const poeUma = (t, q) => { if (!t) return; atual.fala.push(t); atual.vozes.push({ q, t }); };
+    const poeFala = (t) => {
+      let m; if ((m = t.match(rePers))) { quem = nomePers(m); t = m[4]; }
+      if (!t) return;
+      if (!temPers) { poeUma(t, quem); return; }
+      let fim = 0, achou = false;
+      const fecha = (ate) => { const v = solta(t.slice(fim, ate)); if (/[\wÀ-ú]/.test(v)) poeUma(v, quem); };
+      for (const x of t.matchAll(reMarca)) {
+        if (!x[2] && x[4] !== x[4].toUpperCase()) continue;
+        fecha(x.index + x[1].length); fim = x.index + x[0].length; achou = true;
+        quem = "Personagem " + (x[3] || x[4]).toUpperCase() + (x[5] ? ` (${x[5].trim()})` : "");
+      }
+      fecha(t.length);
+    };
     corpo.forEach((l) => {
       if (!l || meta(l)) return;
       if (temMarca && !atual && !marcaCena(l) && !marcaParte(l)) return;   // comentário do Claude antes da primeira cena
-      if (marcaCena(l)) { nova(""); const resto = l.replace(/^CENA\s*\d+\s*[:.)-]?\s*/i, ""); if (resto) atual.parte = resto; return; }
+      if (marcaCena(l)) { nova(""); const resto = l.replace(/^CENA\s*\d+\s*[|:.)–—-]?\s*/i, ""); if (resto) atual.parte = resto; return; }
+      if (atual && (modo === "imagem" || modo === "texto") && !/^(FALA|IMAGEM|TELA|VISUAL|TEXTO NA TELA)\b.*:/i.test(l) && !reOpcao.test(l) && !marcaParte(l) && !/^[-–—_*]{3,}$/.test(l)) { atual[modo].push(l); return; }
       if (marcaParte(l)) { nova(l.replace(/^\[|\]$/g, "").replace(/^\d+\s*[.)-]\s*/, "").replace(/:$/, "").trim()); return; }
       if (!atual) nova("");
       let m;
+      if (/^[-–—_*]{3,}$/.test(l)) return;   // linha separadora
+      if ((m = l.match(reOpcao)) && temCena) { modo = "opcao"; atual.opcoes.push(solta(m[1])); return; }
+      if (modo === "opcao" && atual.opcoes.length && !/^(FALA|IMAGEM|CENA|TELA|VISUAL|TEXTO NA TELA)\b.*:/i.test(l)) { const n = atual.opcoes.length - 1; atual.opcoes[n] = (atual.opcoes[n] + " " + solta(l)).trim(); return; }
+      modo = "fala";
       if ((m = l.match(/^FALA\s*(?:\(([^)]{1,40})\))?\s*:\s*(.*)$/i))) { if (m[1] && /personagem|^p\d/i.test(m[1])) poeFala(m[1].trim() + ": " + m[2]); else poeFala(m[2]); }
-      else if ((m = l.match(/^(IMAGEM|CENA|TELA|VISUAL)\s*:\s*(.*)$/i))) atual.imagem.push(m[2]);
-      else if ((m = l.match(/^TEXTO NA TELA\s*:\s*(.*)$/i))) { if (!/^\(?(nenhum|sem texto|-|n[aã]o tem)\)?\.?$/i.test(m[1].trim())) atual.texto.push(m[1]); }
+      else if ((m = l.match(/^(IMAGEM|CENA|TELA|VISUAL)\s*:\s*(.*)$/i))) { if (m[2]) atual.imagem.push(m[2]); else modo = "imagem"; }
+      else if ((m = l.match(/^TEXTO NA TELA\s*:\s*(.*)$/i))) { if (!m[1]) modo = "texto"; else if (!/^\(?(nenhum|sem texto|-|n[aã]o tem)\)?\.?$/i.test(m[1].trim())) atual.texto.push(m[1]); }
       else poeFala(l);
     });
     const parte = (x) => {
       if (!x) return "";
       let y = x.replace(/^[(\[]|[)\]]$/g, "").replace(/\b(cerca de|aprox\.?|aproximadamente|~)\s*/gi, "").replace(/\s*,\s*(\d+\s*(s|seg|segundos)\b)/i, " · $1").replace(/\s+/g, " ").trim().toLowerCase();
-      return y.charAt(0).toUpperCase() + y.slice(1);
+      return (y.charAt(0).toUpperCase() + y.slice(1)).replace(/\bcta\b/gi, "CTA");
     };
-    return { cenas: cenas.map((c) => ({ parte: parte(c.parte), fala: c.fala.join(" "), imagem: c.imagem.join(" "), texto: c.texto.join(" "), vozes: c.vozes.some((v) => v.q) ? c.vozes : [] })).filter((c) => c.fala || c.imagem), ganchos };
+    return { cenas: cenas.map((c) => ({ parte: parte(c.parte), fala: c.fala.join(" "), imagem: c.imagem.join(" "), texto: c.texto.join(" "), opcoes: c.opcoes.filter(Boolean), vozes: c.vozes.some((v) => v.q) ? c.vozes : [] })).filter((c) => c.fala || c.imagem || c.opcoes.length), ganchos };
   }
   // Uma copy pode trazer mais de um roteiro ("ROTEIRO 1", "VERSÃO 2", "OPÇÃO B"... ou a CENA 1 recomeçando). Separa cada um.
   function separarRoteiros(txt) {
     const linhas = String(txt || "").replace(/\r/g, "").split("\n");
     const limpa = (l) => l.replace(/\*\*|__/g, "").replace(/^#+\s*/, "").trim();
     const cab = /^(?:ROTEIRO|VERS[AÃ]O|OP[CÇ][AÃ]O|VARIA[CÇ][AÃ]O|V[IÍ]DEO|COPY)(?:\s+NOVO)?\s*(?:N[ºo°.]\s*)?(\d{1,2}|[A-E])(?![\wÀ-ú])\s*[:.)\-–—]?\s*(.*)$/i;
+    // "Opção N" só abre roteiro se depois dela vier a CENA 1; senão é opção (gancho, CTA) da cena em que está
+    const eCena = (l) => /^CENA\s*\d+\b/i.test(l), temCena = linhas.some((l) => eCena(limpa(l)));
+    const opcaoDeCena = (k) => {
+      if (!temCena || !/^(OP|VARIA|VERS)/i.test(limpa(linhas[k]))) return false;
+      for (let j = k + 1; j < linhas.length; j++) { const l = limpa(linhas[j]); if (eCena(l)) return !/^CENA\s*0?1\b/i.test(l); if (cab.test(l)) return true; }
+      return true;
+    };
     let marcas = [];
-    linhas.forEach((l, k) => { const m = limpa(l).match(cab); if (m) marcas.push({ k, nome: m[2].replace(/[:\-–—]\s*$/, "").trim() }); });
+    linhas.forEach((l, k) => { const m = limpa(l).match(cab); if (m && !opcaoDeCena(k)) marcas.push({ k, nome: m[2].replace(/[:\-–—]\s*$/, "").trim() }); });
     if (marcas.length < 2) {   // sem títulos: a CENA 1 recomeçando abre um roteiro novo (sem nome: fica Roteiro 1, 2, 3)
       marcas = []; let viuCena = false;
       linhas.forEach((l, k) => { const t = limpa(l); if (/^CENA\s*0?1\b/i.test(t)) { marcas.push({ k, nome: "" }); viuCena = true; } });
@@ -1718,20 +1744,22 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
     return lista.length ? lista : [{ titulo: "", ...cenasDaCopy(txt) }];
   }
   const lacunas = (t) => esc(t).replace(/\[([^\]]*)\]/g, '<span class="r-lacuna">[$1]</span>');
+  const corPers = (q) => { const m = String(q).match(/^Personagem\s*(\d+|[A-D])\b/i); return !m ? 0 : /\d/.test(m[1]) ? +m[1] % 4 : (m[1].toUpperCase().charCodeAt(0) - 64) % 4; };
   function abrirRoteiro(txt, produto, qual) {
     const roteiros = separarRoteiros(txt), n = Math.min(Math.max(0, qual || 0), roteiros.length - 1);
     const { cenas, ganchos, titulo } = roteiros[n];
-    const palavras = cenas.reduce((t, c) => t + (c.fala.replace(/\[[^\]]*\]/g, "").match(/\S+/g) || []).length, 0), seg = Math.round(palavras / 3.25);
+    const conta = (f) => (f.replace(/\[[^\]]*\]/g, "").match(/\S+/g) || []).length, temOp = cenas.some((c) => c.opcoes.length);
+    const palavras = cenas.reduce((t, c) => t + conta(c.fala) + Math.max(0, ...c.opcoes.map(conta)), 0), seg = Math.round(palavras / 3.25);
     const comCena = cenas.some((c) => c.imagem), nomeProd = String(produto || "").trim().slice(0, 60);
     const antigo = $("#roteiroCenas"); if (antigo) antigo.remove();
     const m = document.createElement("div"); m.id = "roteiroCenas"; m.className = "roteiro-tela"; m.setAttribute("role", "dialog"); m.setAttribute("aria-label", "Roteiro de gravação");
     const abas = roteiros.length > 1 ? `<div class="roteiro-abas" role="tablist" aria-label="Roteiros desta copy">${roteiros.map((r, k) => `<button type="button" class="chip" role="tab" data-roteiro="${k}" aria-pressed="${k === n}" aria-selected="${k === n}">Roteiro ${k + 1}${r.titulo ? " · " + esc(r.titulo.slice(0, 40)) : ""}</button>`).join("")}</div>` : "";
     m.innerHTML = `<div class="roteiro-caixa">
-      <div class="roteiro-topo"><div><p class="rot">Roteiro de gravação${roteiros.length > 1 ? ` · ${n + 1} de ${roteiros.length}` : ""}</p><h2>Vídeo TikTok${nomeProd ? " · " + esc(nomeProd) : ""}${roteiros.length > 1 ? ` · Roteiro ${n + 1}` : ""}</h2>${titulo ? `<p class="sub"><b>${esc(titulo)}</b></p>` : ""}<p class="sub">${cenas.length} cenas · ~${seg}s de fala (${palavras} palavras)</p></div>
+      <div class="roteiro-topo"><div><p class="rot">Roteiro de gravação${roteiros.length > 1 ? ` · ${n + 1} de ${roteiros.length}` : ""}</p><h2>Vídeo TikTok${nomeProd ? " · " + esc(nomeProd) : ""}${roteiros.length > 1 ? ` · Roteiro ${n + 1}` : ""}</h2>${titulo ? `<p class="sub"><b>${esc(titulo)}</b></p>` : ""}<p class="sub">${plural(cenas.length, "cena", "cenas")} · ${temOp ? "até " : ""}~${seg}s de fala (${palavras} palavras${temOp ? ", com a opção mais longa" : ""})</p></div>
         <div class="controles"><button class="btn sec pequeno" type="button" data-acao="imprimir-roteiro">Imprimir</button><button class="btn pequeno" type="button" data-acao="fechar-roteiro">Fechar</button></div></div>
       ${abas}
       <div class="roteiro-colunas${comCena ? "" : " uma"}"><span>Áudio / fala</span>${comCena ? "<span>Imagem / cena</span>" : ""}</div>
-      ${cenas.map((c, i) => `<div class="roteiro-linha${comCena ? "" : " uma"}"><div class="r-fala"><p class="rot">Fala ${i + 1}${c.parte ? " · " + esc(c.parte) : ""}</p>${c.vozes.length ? c.vozes.map((v) => `<p class="r-voz r-p${(+((v.q.match(/\d+/) || [0])[0]) % 4) || 0}">${v.q ? `<b>${esc(v.q)}</b>` : ""}${lacunas(v.t)}</p>`).join("") : `<p>${lacunas(c.fala || "(sem fala)")}</p>`}${c.texto ? `<p class="r-texto">Texto na tela: <b>${esc(c.texto)}</b></p>` : ""}</div>${comCena ? `<div class="r-cena"><p class="rot">Cena ${i + 1}</p><p>${c.imagem ? esc(c.imagem) : "<i>sem cena descrita</i>"}</p></div>` : ""}</div>`).join("") || '<p class="vazio">Não achei cenas nessa copy.</p>'}
+      ${cenas.map((c, i) => `<div class="roteiro-linha${comCena ? "" : " uma"}"><div class="r-fala"><p class="rot">Fala ${i + 1}${c.parte ? " · " + esc(c.parte) : ""}</p>${c.vozes.length ? c.vozes.map((v) => `<p class="r-voz r-p${corPers(v.q)}">${v.q ? `<b>${esc(v.q)}</b>` : ""}${lacunas(v.t)}</p>`).join("") : c.fala || !c.opcoes.length ? `<p>${lacunas(c.fala || "(sem fala)")}</p>` : ""}${c.opcoes.length ? `<p class="r-op-tit">${plural(c.opcoes.length, "opção", "opções")}: use uma por vídeo</p><ol class="r-opcoes">${c.opcoes.map((o) => `<li>${lacunas(o)}</li>`).join("")}</ol>` : ""}${c.texto ? `<p class="r-texto">Texto na tela: <b>${esc(c.texto)}</b></p>` : ""}</div>${comCena ? `<div class="r-cena"><p class="rot">Cena ${i + 1}</p><p>${c.imagem ? esc(c.imagem) : "<i>sem cena descrita</i>"}</p></div>` : ""}</div>`).join("") || '<p class="vazio">Não achei cenas nessa copy.</p>'}
       ${ganchos.length ? `<div class="roteiro-ganchos"><p class="rot">Ganchos para testar</p><ol>${ganchos.map((g) => `<li>${esc(g)}</li>`).join("")}</ol></div>` : ""}
     </div>`;
     document.body.appendChild(m); document.body.classList.add("com-roteiro");
@@ -1741,26 +1769,25 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
   }
   async function telaCriar(el) {
     S.refForm = S.refForm || { modo: "mesmo", produto: "", outro: "", muda: { gancho: true, jeito: true, antecipacao: true }, sabe: "" };
-    const refs = S.refs || [], prontas = refs.filter((r) => r.copy).length;
-    let lista = S.refFiltro === "prontas" ? refs.filter((r) => r.copy) : S.refFiltro === "gravar" ? refs.filter((r) => r.copy && !r.gravado_em) : S.refFiltro === "gravadas" ? refs.filter((r) => r.gravado_em) : refs;
+    const refs = S.refs || [], base = S.refProd ? refs.filter((x) => x.produto === S.refProd) : refs, prontas = base.filter((r) => r.copy).length;
+    let lista = S.refFiltro === "prontas" ? base.filter((r) => r.copy) : S.refFiltro === "sem" ? base.filter((r) => !r.copy) : S.refFiltro === "gravar" ? base.filter((r) => r.copy && !r.gravado_em) : S.refFiltro === "gravadas" ? base.filter((r) => r.gravado_em) : base;
     const prodsRef = [...new Set(refs.map((x) => x.produto).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt-BR"));
-    if (S.refProd) lista = lista.filter((x) => x.produto === S.refProd);
-    const aGravar = refs.filter((x) => x.copy && !x.gravado_em).length, gravadas = refs.filter((x) => x.gravado_em).length;
+    const aGravar = base.filter((x) => x.copy && !x.gravado_em).length, gravadas = base.filter((x) => x.gravado_em).length;
     if (S.refBusca) { const b = S.refBusca.toLowerCase(); lista = lista.filter((r) => (tituloDa(r) + " " + (r.autor || "") + " " + (r.texto || "")).toLowerCase().includes(b)); }
     const r = refs.find((x) => x.id === S.refSel);
     const temClaude = !!(await usarClaude());
     el.innerHTML = `<div class="cabeca"><div><h1>Criar</h1><p>Pegue um vídeo de TikTok Shop que deu certo: mantenha a estrutura, o tom e a ordem, e troque o produto, a dor e o cenário.</p></div></div>
       <div class="grade criar">
-        <div class="card"><div class="card-topo"><h2>Referências</h2><span class="sub">${refs.length}</span></div>
+        <div class="card"><div class="card-topo"><h2>Referências</h2><span class="sub">${base.length}</span></div>
           <form class="form" id="formRef">
             <input class="inp" id="refLink" placeholder="Cole o link do vídeo do TikTok">
             <textarea class="inp" id="refTexto" rows="3" placeholder="O que a pessoa fala no vídeo (opcional: só com o link, o Claude transcreve)"></textarea>
             <button class="btn pequeno" type="submit">Adicionar referência</button>
           </form>
-          <div class="chips" style="margin:14px 0 10px"><button class="chip" type="button" data-acao="ref-filtro" data-v="" aria-pressed="${!S.refFiltro}">Todas</button><button class="chip" type="button" data-acao="ref-filtro" data-v="prontas" aria-pressed="${S.refFiltro === "prontas"}">Com copy pronta (${prontas})</button><button class="chip" type="button" data-acao="ref-filtro" data-v="gravar" aria-pressed="${S.refFiltro === "gravar"}">A gravar (${aGravar})</button><button class="chip" type="button" data-acao="ref-filtro" data-v="gravadas" aria-pressed="${S.refFiltro === "gravadas"}">Gravadas (${gravadas})</button></div>
-          ${prodsRef.length ? `<select class="inp" id="refProdFiltro" style="margin-bottom:8px" aria-label="Filtrar por produto modelado"><option value="">Todos os produtos</option>${prodsRef.map((n) => `<option${n === S.refProd ? " selected" : ""}>${esc(n)}</option>`).join("")}</select>` : ""}
+          ${prodsRef.length ? `<select class="inp" id="refProdFiltro" style="margin-top:14px" aria-label="Filtrar por produto modelado"><option value="">Todos os produtos</option>${prodsRef.map((n) => `<option${n === S.refProd ? " selected" : ""}>${esc(n)}</option>`).join("")}</select>` : ""}
+          <div class="chips" style="margin:14px 0 10px"><button class="chip" type="button" data-acao="ref-filtro" data-v="" aria-pressed="${!S.refFiltro}">Todas</button><button class="chip" type="button" data-acao="ref-filtro" data-v="prontas" aria-pressed="${S.refFiltro === "prontas"}">Com copy pronta (${prontas})</button><button class="chip" type="button" data-acao="ref-filtro" data-v="sem" aria-pressed="${S.refFiltro === "sem"}">Copy não feita (${base.length - prontas})</button><button class="chip" type="button" data-acao="ref-filtro" data-v="gravar" aria-pressed="${S.refFiltro === "gravar"}">A gravar (${aGravar})</button><button class="chip" type="button" data-acao="ref-filtro" data-v="gravadas" aria-pressed="${S.refFiltro === "gravadas"}">Gravadas (${gravadas})</button></div>
           <input class="inp" id="refBusca" type="search" placeholder="Buscar" value="${esc(S.refBusca || "")}">
-          <ul class="refs">${listaRefsAgrupada(lista)}</ul>
+          <ul class="refs">${listaRefs(lista)}</ul>
         </div>
         <div class="criar-dir">${r ? `
           <div class="card"><div class="card-topo"><h2>${esc(tituloDa(r))}</h2>${r.copy ? '<span class="espaco"></span><button class="btn pequeno" type="button" data-acao="ver-roteiro">Ver roteiro de gravação</button>' : ""}</div>
@@ -1835,7 +1862,8 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
   }
   async function telaPastas(el) {
     const ps = S.pastas || [], x = pastaSel();
-    const filt = S.pastaFiltro || "", lista = filt ? ps.filter((y) => y.situacao === filt) : ps;
+    const tipoDe = (y) => y.tipo === "tema" ? "tema" : "produto", tip = S.pastaTipo || "", doTipo = tip ? ps.filter((y) => tipoDe(y) === tip) : ps;
+    const filt = S.pastaFiltro || "", lista = filt ? doTipo.filter((y) => y.situacao === filt) : doTipo;
     const temNome = (n) => ps.some((y) => y.nome.toLowerCase() === String(n).toLowerCase());
     const sugAm = S.amostras.filter((a) => a.decisao === "testando" && !temNome(a.produto)).length;
     const sugTop = analiseProdutos().lista.slice(0, 5).filter((y) => !temNome(y.nome)).length;
@@ -1846,8 +1874,9 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
           <form class="form" id="formPasta"><input class="inp" id="pastaNome" placeholder="Nome do produto ou do tema" maxlength="200">
             <div class="controles"><select class="inp" id="pastaTipo" style="width:auto"><option value="produto">Produto</option><option value="tema">Tema</option></select><button class="btn pequeno" type="submit">Criar pasta</button></div></form>
           ${sugAm || sugTop ? `<div class="controles" style="margin:10px 0 0">${sugAm ? `<button class="btn sec pequeno" type="button" data-acao="pasta-atalho" data-v="amostras">Criar das amostras (${sugAm})</button>` : ""}${sugTop ? `<button class="btn sec pequeno" type="button" data-acao="pasta-atalho" data-v="top">Dos que mais venderam (${sugTop})</button>` : ""}</div>` : ""}
-          <div class="chips" style="margin:14px 0 10px"><button class="chip" type="button" data-acao="pasta-filtro" data-v="" aria-pressed="${!filt}">Todas</button>${Object.entries(SIT_P).map(([k, n]) => `<button class="chip" type="button" data-acao="pasta-filtro" data-v="${k}" aria-pressed="${filt === k}">${n} (${ps.filter((y) => y.situacao === k).length})</button>`).join("")}</div>
-          <ul class="refs">${lista.map((y) => `<li><button type="button" data-acao="pasta" data-id="${esc(y.id)}" aria-pressed="${y.id === S.pastaSel}"><span class="selo">${SIT_P[y.situacao] || "Pesquisando"}</span><b>${esc(y.nome)}</b><small>${y.tipo === "tema" ? "Tema" : "Produto"} · ${plural((y.videos || []).length, "vídeo", "vídeos")} · ${plural((y.ideias || []).length, "ideia", "ideias")}${y.roteiro ? " · roteiro" : ""}</small></button></li>`).join("") || '<li><p class="vazio">Nenhuma pasta ainda. Crie uma para um produto ou um tema.</p></li>'}</ul>
+          <div class="chips" style="margin:14px 0 8px">${[["", "Tudo"], ["produto", "Produtos"], ["tema", "Temas"]].map(([k, n]) => `<button class="chip" type="button" data-acao="pasta-tipo" data-v="${k}" aria-pressed="${tip === k}">${n} (${k ? ps.filter((y) => tipoDe(y) === k).length : ps.length})</button>`).join("")}</div>
+          <div class="chips" style="margin:0 0 10px"><button class="chip" type="button" data-acao="pasta-filtro" data-v="" aria-pressed="${!filt}">Todas as situações</button>${Object.entries(SIT_P).map(([k, n]) => `<button class="chip" type="button" data-acao="pasta-filtro" data-v="${k}" aria-pressed="${filt === k}">${n} (${doTipo.filter((y) => y.situacao === k).length})</button>`).join("")}</div>
+          <ul class="refs">${lista.map((y) => `<li><button type="button" data-acao="pasta" data-id="${esc(y.id)}" aria-pressed="${y.id === S.pastaSel}"><span class="selo">${SIT_P[y.situacao] || "Pesquisando"}</span><b>${esc(y.nome)}</b><small>${y.tipo === "tema" ? "Tema" : "Produto"} · ${plural((y.videos || []).length, "vídeo", "vídeos")} · ${plural((y.ideias || []).length, "ideia", "ideias")}${y.roteiro ? " · roteiro" : ""}</small></button></li>`).join("") || '<li><p class="vazio">${ps.length ? "Nenhuma pasta com esse filtro." : "Nenhuma pasta ainda. Crie uma para um produto ou um tema."}</p></li>'}</ul>
         </div>
         <div class="criar-dir">${x ? `
           <div class="card form"><div class="card-topo"><h2>${esc(x.nome)}</h2><span class="espaco"></span><button class="link" type="button" data-acao="pasta-apagar">Apagar pasta</button></div>
@@ -1883,7 +1912,7 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
     $("#formPasta").addEventListener("submit", async (e) => {
       e.preventDefault(); const nome = $("#pastaNome").value.trim(); if (!nome) { toast("Escreva o nome do produto ou do tema.", true); return; }
       const nova = { id: novoIdP("p"), nome: nome.slice(0, 200), tipo: $("#pastaTipo").value, situacao: "pesquisando", link_shop: "", comissao: null, videos: [], ideias: [], notas: "", roteiro: "", criado_em: new Date().toISOString() };
-      if (await salvarPastaAtual(nova, "Pasta criada.")) { S.pastas = [nova, ...ps]; S.pastaSel = nova.id; telaPastas(el); }
+      if (await salvarPastaAtual(nova, "Pasta criada.")) { S.pastas = [nova, ...ps]; S.pastaSel = nova.id; if (S.pastaTipo && S.pastaTipo !== nova.tipo) S.pastaTipo = nova.tipo; telaPastas(el); }
     });
     if (!x) return;
     // campos da pasta e dos vídeos: salvam ao sair do campo
@@ -1939,6 +1968,7 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
         irPara("criar");
       }
       else if (a === "pasta") { S.pastaSel = t.dataset.id; irPara("referencias"); }
+      else if (a === "pasta-tipo") { S.pastaTipo = t.dataset.v; irPara("referencias", true); }
       else if (a === "pasta-filtro") { S.pastaFiltro = t.dataset.v; irPara("referencias", true); }
       else if (a === "pasta-atalho") {
         const temNome = (n) => (S.pastas || []).some((y) => y.nome.toLowerCase() === String(n).toLowerCase());
