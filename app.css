@@ -798,5 +798,12 @@ tr.linha-clica { cursor: pointer; } tr.linha-clica:hover td { background: var(--
 .estrat-salva { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--linha); }
 .estrat-texto { white-space: pre-wrap; font-size: 13.5px; line-height: 1.55; background: var(--campo); border: 1px solid var(--linha); border-radius: 12px; padding: 12px 14px; margin-top: 8px; max-height: 420px; overflow: auto; }
 
+/* Aba Referências (pastas) */
+.px-videos, .px-ideias { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.px-videos li { border: 1px solid var(--linha); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.px-videos .transcricao { max-height: 140px; overflow: auto; }
+.px-ideias li { display: flex; gap: 10px; align-items: center; border-bottom: 1px solid var(--linha); padding: 6px 0; }
+.px-ideias li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
 /* Site do aluno: sem "Criar conta" */
 .abas-entrada, #formCriar { display: none !important; }

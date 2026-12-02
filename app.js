@@ -333,6 +333,9 @@
         if (r.produto || r.gravado_em || r.temExtra) { x.produto = r.produto || null; x.gravado_em = r.gravado_em || null; }   // colunas novas: só manda quando usa (banco antigo continua salvando)
         ok(await sb.from("referencias").upsert(x, { onConflict: "id" })); },
       async apagarReferencia(id) { ok(await sb.from("referencias").delete().eq("id", id)); },
+      async pastas() { return ok(await sb.from("ref_pastas").select("*").order("criado_em", { ascending: false })); },
+      async salvarPasta(x) { const { id, nome, tipo, situacao, link_shop, comissao, videos, ideias, notas, roteiro, criado_em } = x; ok(await sb.from("ref_pastas").upsert({ id, nome, tipo, situacao, link_shop: link_shop || null, comissao: comissao === "" || comissao == null ? null : +comissao, videos: videos || [], ideias: ideias || [], notas: notas || "", roteiro: roteiro || "", criado_em, user_id: uid }, { onConflict: "id" })); },
+      async apagarPasta(id) { ok(await sb.from("ref_pastas").delete().eq("id", id)); },
       // Transcrição automática: o painel pede direto à Supadata, com a chave que o aluno colou em Meu perfil.
       // (Sem chave no perfil, tenta a função "transcrever" do Supabase, para quem ligou por lá.)
       async transcrever(link, aoAndar) {
@@ -429,6 +432,9 @@
       async mudarAmostra(id, p) { Object.assign(B.amostras.find((a) => a.id === id) || {}, p); },
       async apagarAmostra(id) { B.amostras = B.amostras.filter((a) => a.id !== id); },
       async referencias() { return clone(B.refs); },
+      async pastas() { return clone(B.pastas || []); },
+      async salvarPasta(x) { B.pastas = B.pastas || []; const i = B.pastas.findIndex((y) => y.id === x.id); if (i > -1) B.pastas[i] = clone(x); else B.pastas.unshift(clone(x)); },
+      async apagarPasta(id) { B.pastas = (B.pastas || []).filter((y) => y.id !== id); },
       async salvarReferencia(r) { const i = B.refs.findIndex((x) => x.id === r.id); if (i > -1) B.refs[i] = { ...r }; else B.refs.unshift({ ...r }); },
       async apagarReferencia(id) { B.refs = B.refs.filter((x) => x.id !== id); }
     };
@@ -505,6 +511,7 @@
     S.mes = (S.ultimo || hojeISO()).slice(0, 7);
     S.videosHoje = await API.videos(hojeISO(), hojeISO());
     try { S.refs = await API.referencias(); } catch (_) { S.refs = []; }
+    try { S.pastas = await API.pastas(); S.semPastas = false; } catch (_) { S.pastas = []; S.semPastas = true; }   // sem a tabela: a aba avisa pra atualizar o banco
   }
 
   function somar(l) {
@@ -744,9 +751,10 @@
     videos: '<path d="M7 4.5v15l12-7.5z"/>',
     amostras: '<path d="M4 7l2 2 3-3M4 14l2 2 3-3M12 8h8M12 15h8M12 20h8"/>',
     criar: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
+    referencias: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M8 13h8"/>',
     importar: '<path d="M12 15V3M7 8l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>'
   };
-  const TELAS = [["hoje", "Hoje"], ["resultados", "Resultados"], ["pedidos", "Pedidos"], ["produtos", "Produtos"], ["videos", "Vídeos"], ["criar", "Criar"], ["amostras", "Amostras"], ["importar", "Importar"]];
+  const TELAS = [["hoje", "Hoje"], ["resultados", "Resultados"], ["pedidos", "Pedidos"], ["produtos", "Produtos"], ["videos", "Vídeos"], ["criar", "Criar"], ["referencias", "Referências"], ["amostras", "Amostras"], ["importar", "Importar"]];
   const NOMES = Object.fromEntries([...TELAS, ["perfil", "Meu perfil"]]);
 
   function montarMenu() {
@@ -1796,6 +1804,86 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
       $$("[data-muda]").forEach((c) => c.addEventListener("change", () => { S.refForm.muda[c.dataset.muda] = c.checked; }));
     }
   }
+  /* ---------- REFERÊNCIAS: pastas por produto ou tema, com vídeos, ideias, anotações e roteiro ---------- */
+  const SIT_P = { pesquisando: "Pesquisando", gravar: "Vou gravar", gravado: "Gravado", pausado: "Pausado" };
+  const ETQ_V = { "": "O que ele tem de bom?", gancho: "Gancho", demonstracao: "Demonstração", prova: "Prova", cta: "CTA", formato: "Formato" };
+  const novoIdP = (pre) => pre + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const pastaSel = () => (S.pastas || []).find((x) => x.id === S.pastaSel);
+  async function salvarPastaAtual(x, aviso) { x.videos = x.videos || []; x.ideias = x.ideias || []; try { await API.salvarPasta(x); if (aviso) toast(aviso); return true; } catch (er) { toast(traduz(er), true); return false; } }
+  function pedidoPasta(x) {
+    const vs = (x.videos || []).filter((v) => v.texto || v.nota);
+    return [`Vou gravar um vídeo de TikTok Shop ${x.tipo === "tema" ? `sobre o tema: ${x.nome}` : `do produto: ${x.nome}`}.${x.comissao ? ` Comissão de ${x.comissao}%.` : ""}${x.link_shop ? ` Link do produto: ${x.link_shop}` : ""}`,
+      ``, `VÍDEOS DE REFERÊNCIA (o que a pessoa fala e o que eu gostei em cada um):`,
+      ...(vs.length ? vs.map((v, k) => `--- Referência ${k + 1}${v.etiqueta ? ` (gostei do ${ETQ_V[v.etiqueta].toLowerCase()})` : ""}${v.autor ? ` · ${v.autor}` : ""}\n${v.texto ? `"""\n${v.texto}\n"""` : "(sem texto)"}${v.nota ? `\nMinha anotação: ${v.nota}` : ""}`) : ["- nenhuma ainda"]),
+      ``, `MINHAS IDEIAS:`, ...((x.ideias || []).length ? x.ideias.map((i) => `- ${i.t}`) : ["- nenhuma"]),
+      ``, `MINHAS ANOTAÇÕES:`, x.notas ? x.notas : "- nenhuma",
+      ``, `ENTREGUE, em português do Brasil: um roteiro novo pronto para gravar, juntando o melhor das referências (sem copiar frases, só a estrutura e o que eu marquei que gostei) e as minhas ideias. Use EXATAMENTE este formato, sem comentários entre as cenas:`,
+      `CENA 1`, `FALA: o que eu falo, do jeito que eu falo`, `IMAGEM: o que aparece na tela`, `TEXTO NA TELA: só se tiver (na cena 1, a headline do gancho)`,
+      `Depois das cenas: 3 GANCHOS PARA TESTAR, um por linha.`,
+      `REGRAS: entregue tudo agora, sem perguntas: o que faltar fica [entre colchetes]. Nada de promessa de cura, resultado garantido ou urgência inventada. Termine mandando para o carrinho laranja.`].join("\n");
+  }
+  async function telaPastas(el) {
+    const ps = S.pastas || [], x = pastaSel();
+    const filt = S.pastaFiltro || "", lista = filt ? ps.filter((y) => y.situacao === filt) : ps;
+    const temNome = (n) => ps.some((y) => y.nome.toLowerCase() === String(n).toLowerCase());
+    const sugAm = S.amostras.filter((a) => a.decisao === "testando" && !temNome(a.produto)).length;
+    const sugTop = analiseProdutos().lista.slice(0, 5).filter((y) => !temNome(y.nome)).length;
+    el.innerHTML = `<div class="cabeca"><div><h1>Referências</h1><p>Uma pasta por produto ou por tema: junte vídeos que deram certo, suas ideias e anotações, e escreva o roteiro ali mesmo.</p></div></div>
+      ${S.semPastas ? `<div class="aviso"><b>Falta atualizar o banco do painel</b> para usar esta aba. Peça ao Claude: "saiu versão nova do painel" (ele te ajuda a rodar o banco.sql).</div>` : ""}
+      <div class="grade criar">
+        <div class="card"><div class="card-topo"><h2>Pastas</h2><span class="sub">${ps.length}</span></div>
+          <form class="form" id="formPasta"><input class="inp" id="pastaNome" placeholder="Nome do produto ou do tema" maxlength="200">
+            <div class="controles"><select class="inp" id="pastaTipo" style="width:auto"><option value="produto">Produto</option><option value="tema">Tema</option></select><button class="btn pequeno" type="submit">Criar pasta</button></div></form>
+          ${sugAm || sugTop ? `<div class="controles" style="margin:10px 0 0">${sugAm ? `<button class="btn sec pequeno" type="button" data-acao="pasta-atalho" data-v="amostras">Criar das amostras (${sugAm})</button>` : ""}${sugTop ? `<button class="btn sec pequeno" type="button" data-acao="pasta-atalho" data-v="top">Dos que mais venderam (${sugTop})</button>` : ""}</div>` : ""}
+          <div class="chips" style="margin:14px 0 10px"><button class="chip" type="button" data-acao="pasta-filtro" data-v="" aria-pressed="${!filt}">Todas</button>${Object.entries(SIT_P).map(([k, n]) => `<button class="chip" type="button" data-acao="pasta-filtro" data-v="${k}" aria-pressed="${filt === k}">${n} (${ps.filter((y) => y.situacao === k).length})</button>`).join("")}</div>
+          <ul class="refs">${lista.map((y) => `<li><button type="button" data-acao="pasta" data-id="${esc(y.id)}" aria-pressed="${y.id === S.pastaSel}"><span class="selo">${SIT_P[y.situacao] || "Pesquisando"}</span><b>${esc(y.nome)}</b><small>${y.tipo === "tema" ? "Tema" : "Produto"} · ${plural((y.videos || []).length, "vídeo", "vídeos")} · ${plural((y.ideias || []).length, "ideia", "ideias")}${y.roteiro ? " · roteiro" : ""}</small></button></li>`).join("") || '<li><p class="vazio">Nenhuma pasta ainda. Crie uma para um produto ou um tema.</p></li>'}</ul>
+        </div>
+        <div class="criar-dir">${x ? `
+          <div class="card form"><div class="card-topo"><h2>${esc(x.nome)}</h2><span class="espaco"></span><button class="link" type="button" data-acao="pasta-apagar">Apagar pasta</button></div>
+            <div class="dupla"><div><label class="lbl" for="pxNome">Nome</label><input class="inp" id="pxNome" data-campo="nome" value="${esc(x.nome)}" maxlength="200"></div>
+              <div><label class="lbl" for="pxSit">Situação</label><select class="inp" id="pxSit" data-campo="situacao">${Object.entries(SIT_P).map(([k, n]) => `<option value="${k}"${x.situacao === k ? " selected" : ""}>${n}</option>`).join("")}</select></div></div>
+            ${x.tipo === "tema" ? "" : `<div class="dupla"><div><label class="lbl" for="pxLink">Link no TikTok Shop</label><input class="inp" id="pxLink" data-campo="link_shop" value="${esc(x.link_shop || "")}" placeholder="https://..." maxlength="400"></div>
+              <div><label class="lbl" for="pxCom">Comissão (%)</label><input class="inp" id="pxCom" data-campo="comissao" type="number" min="0" max="100" step="0.5" value="${x.comissao == null ? "" : esc(x.comissao)}"></div></div>`}
+          </div>
+          <div class="card"><div class="card-topo"><h2>Vídeos de referência</h2><span class="sub">${(x.videos || []).length}</span></div>
+            <textarea class="inp" id="pxLinks" rows="2" placeholder="Cole um ou mais links do TikTok (um por linha)"></textarea>
+            <div class="controles" style="justify-content:flex-end;margin:8px 0 12px"><button class="btn sec pequeno" type="button" data-acao="pasta-videos">Adicionar vídeos</button></div>
+            <ul class="px-videos">${(x.videos || []).map((v) => `<li data-v="${esc(v.id)}">
+              <div class="controles"><a href="${esc(v.link)}" target="_blank" rel="noopener"><b>${esc(v.autor || "Vídeo")}</b></a><span class="espaco"></span>
+                ${v.texto ? "" : (API.transcrever ? `<button class="btn sec pequeno" type="button" data-acao="pv-transcrever" data-v="${esc(v.id)}">Transcrever</button>` : "")}
+                <select class="inp" data-pv="etiqueta" data-v="${esc(v.id)}" style="width:auto">${Object.entries(ETQ_V).map(([k, n]) => `<option value="${k}"${(v.etiqueta || "") === k ? " selected" : ""}>${n}</option>`).join("")}</select>
+                <button class="link" type="button" data-acao="pv-apagar" data-v="${esc(v.id)}">Tirar</button></div>
+              ${v.texto ? `<div class="transcricao">${esc(v.texto)}</div>` : `<p class="frase" style="margin:4px 0">${API.transcrever ? "Sem texto ainda: clique em Transcrever (usa 1 crédito da Supadata)." : "Sem texto: coloque a chave da Supadata em Meu perfil para transcrever."}</p>`}
+              <input class="inp" data-pv="nota" data-v="${esc(v.id)}" value="${esc(v.nota || "")}" placeholder="Sua anotação sobre este vídeo" maxlength="500">
+            </li>`).join("") || '<li><p class="vazio">Nenhum vídeo ainda.</p></li>'}</ul>
+          </div>
+          <div class="card"><div class="card-topo"><h2>Minhas ideias</h2></div>
+            <form class="controles" id="formIdeia"><input class="inp" id="pxIdeia" placeholder="Uma ideia de vídeo" maxlength="500" style="flex:1"><button class="btn sec pequeno" type="submit">Adicionar</button></form>
+            <ul class="px-ideias">${(x.ideias || []).map((i) => `<li><span>${esc(i.t)}</span><button class="link" type="button" data-acao="pi-roteiro" data-v="${esc(i.id)}">virar roteiro</button><button class="link" type="button" data-acao="pi-apagar" data-v="${esc(i.id)}">tirar</button></li>`).join("") || '<li><p class="vazio">Nenhuma ideia ainda.</p></li>'}</ul>
+            <p class="lbl" style="margin-top:14px">Anotações livres <small>salvam sozinhas quando você sai do campo</small></p>
+            <textarea class="inp" id="pxNotas" data-campo="notas" rows="4" placeholder="O que você percebeu, o que quer testar...">${esc(x.notas || "")}</textarea>
+          </div>
+          <div class="card"><div class="card-topo"><h2>Roteiro</h2><span class="espaco"></span><button class="btn sec pequeno" type="button" data-acao="pasta-pedido">Copiar o pedido para o Claude</button></div>
+            <p class="frase" style="margin:0 0 8px">O pedido junta os textos dos vídeos, o que você gostou em cada um, suas ideias e anotações. Cole no Claude e traga a resposta pra cá, ou escreva o roteiro aqui mesmo.</p>
+            <textarea class="inp copy-pronta" id="pxRoteiro" rows="12" placeholder="CENA 1&#10;FALA: ...&#10;IMAGEM: ...">${esc(x.roteiro || "")}</textarea>
+            <div class="controles" style="justify-content:flex-end;margin-top:10px"><button class="btn sec pequeno" type="button" data-acao="pasta-ver-roteiro">Ver roteiro de gravação</button><button class="btn pequeno" type="button" data-acao="pasta-salvar-roteiro">Salvar roteiro</button></div>
+          </div>` : `<div class="card"><p class="vazio" style="text-align:center;padding:40px 0">Escolha uma pasta ao lado ou crie uma nova.</p></div>`}</div>
+      </div>`;
+    $("#formPasta").addEventListener("submit", async (e) => {
+      e.preventDefault(); const nome = $("#pastaNome").value.trim(); if (!nome) { toast("Escreva o nome do produto ou do tema.", true); return; }
+      const nova = { id: novoIdP("p"), nome: nome.slice(0, 200), tipo: $("#pastaTipo").value, situacao: "pesquisando", link_shop: "", comissao: null, videos: [], ideias: [], notas: "", roteiro: "", criado_em: new Date().toISOString() };
+      if (await salvarPastaAtual(nova, "Pasta criada.")) { S.pastas = [nova, ...ps]; S.pastaSel = nova.id; telaPastas(el); }
+    });
+    if (!x) return;
+    // campos da pasta e dos vídeos: salvam ao sair do campo
+    $$("[data-campo]").forEach((c) => c.addEventListener("change", async () => {
+      const k = c.dataset.campo; let v = c.value; if (k === "nome") { v = v.trim().slice(0, 200); if (!v) { c.value = x.nome; return; } }
+      x[k] = k === "comissao" ? (v === "" ? null : Math.min(100, Math.max(0, +v))) : v;
+      if (await salvarPastaAtual(x, k === "notas" ? "Anotações salvas." : "Salvo.") && (k === "nome" || k === "situacao")) telaPastas(el);
+    }));
+    $$("[data-pv]").forEach((c) => c.addEventListener("change", async () => { const v = x.videos.find((y) => y.id === c.dataset.v); if (!v) return; v[c.dataset.pv] = c.value.slice(0, 500); await salvarPastaAtual(x, "Salvo."); }));
+    $("#formIdeia").addEventListener("submit", async (e) => { e.preventDefault(); const t = $("#pxIdeia").value.trim(); if (!t) return; x.ideias = [...(x.ideias || []), { id: novoIdP("i"), t: t.slice(0, 500) }]; if (await salvarPastaAtual(x)) telaPastas(el).then(() => { const i = $("#pxIdeia"); if (i) i.focus(); }); });
+  }
   // O próprio painel pede o texto ao Claude (só funciona dentro do Claude)
   let claudeTexto;
   function usarClaude() { if (claudeTexto === undefined) claudeTexto = (window.claude && window.claude.use ? window.claude.use("sample").catch(() => null) : Promise.resolve(null)); return claudeTexto; }
@@ -1811,7 +1899,7 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
     } finally { botao.disabled = false; botao.textContent = "Gerar com o Claude"; }
   }
 
-  const DESENHOS = { pedidos: telaPedidos, criar: telaCriar, hoje: telaHoje, resultados: telaResultados, produtos: telaProdutos, videos: telaVideos, amostras: telaAmostras, importar: telaImportar, perfil: telaPerfil };
+  const DESENHOS = { pedidos: telaPedidos, criar: telaCriar, referencias: telaPastas, hoje: telaHoje, resultados: telaResultados, produtos: telaProdutos, videos: telaVideos, amostras: telaAmostras, importar: telaImportar, perfil: telaPerfil };
 
   /* =============================================================
      CLIQUES (um ouvinte só para o painel)
@@ -1838,6 +1926,38 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
         S.refSel = t.dataset.id; const rr = (S.refs || []).find((x) => x.id === S.refSel);
         if (rr && rr.produto) { const meus = nomesProdutos(); S.refForm = { ...(S.refForm || {}), muda: (S.refForm && S.refForm.muda) || { gancho: true, jeito: true, antecipacao: true }, sabe: (S.refForm && S.refForm.sabe) || "", ...(meus.includes(rr.produto) ? { modo: "meu", produto: rr.produto } : { modo: "outro", outro: rr.produto }) }; }
         irPara("criar");
+      }
+      else if (a === "pasta") { S.pastaSel = t.dataset.id; irPara("referencias"); }
+      else if (a === "pasta-filtro") { S.pastaFiltro = t.dataset.v; irPara("referencias", true); }
+      else if (a === "pasta-atalho") {
+        const temNome = (n) => (S.pastas || []).some((y) => y.nome.toLowerCase() === String(n).toLowerCase());
+        const nomes = t.dataset.v === "amostras" ? S.amostras.filter((x) => x.decisao === "testando").map((x) => x.produto) : analiseProdutos().lista.slice(0, 5).map((x) => x.nome);
+        const novas = [...new Set(nomes)].filter((n) => n && !temNome(n)).map((n, k) => ({ id: novoIdP("p") + k, nome: n.slice(0, 200), tipo: "produto", situacao: "pesquisando", link_shop: "", comissao: null, videos: [], ideias: [], notas: "", roteiro: "", criado_em: new Date().toISOString() }));
+        for (const n of novas) { if (!(await salvarPastaAtual(n))) return; }
+        S.pastas = [...novas, ...(S.pastas || [])]; toast(`${novas.length} ${novas.length === 1 ? "pasta criada" : "pastas criadas"}.`); irPara("referencias", true);
+      }
+      else if (a.startsWith("pasta-") || a.startsWith("pv-") || a.startsWith("pi-")) {
+        const x = pastaSel(); if (!x) return;
+        if (a === "pasta-apagar") { if (!confirm(`Apagar a pasta "${x.nome}"? Ela leva junto os vídeos, as ideias, as anotações e o roteiro.`)) return; try { await API.apagarPasta(x.id); } catch (er) { toast(traduz(er), true); return; } S.pastas = S.pastas.filter((y) => y.id !== x.id); S.pastaSel = null; toast("Pasta apagada."); irPara("referencias", true); }
+        else if (a === "pasta-videos") {
+          const links = ($("#pxLinks").value || "").split(/[\s,]+/).map((l) => l.trim()).filter((l) => /^https?:\/\//i.test(l));
+          if (!links.length) { toast("Cole pelo menos um link (começando com https).", true); return; }
+          const ja = new Set((x.videos || []).map((v) => v.link)); const novos = links.filter((l) => !ja.has(l)).slice(0, 30).map((l) => ({ id: novoIdP("v"), link: l.slice(0, 400), autor: autorDo(l), texto: "", etiqueta: "", nota: "" }));
+          x.videos = [...(x.videos || []), ...novos]; if (await salvarPastaAtual(x, novos.length ? `${novos.length} ${novos.length === 1 ? "vídeo adicionado" : "vídeos adicionados"}.` : "Esses vídeos já estavam na pasta.")) irPara("referencias", true);
+        }
+        else if (a === "pv-apagar") { x.videos = x.videos.filter((v) => v.id !== t.dataset.v); if (await salvarPastaAtual(x, "Vídeo tirado da pasta.")) irPara("referencias", true); }
+        else if (a === "pv-transcrever") {
+          const v = x.videos.find((y) => y.id === t.dataset.v); if (!v || !API.transcrever) return;
+          t.disabled = true; toast("Ouvindo o vídeo. Leva até 3 minutos, pode deixar a aba aberta.");
+          const res = await API.transcrever(v.link, (seg) => { t.textContent = `Ouvindo... ${seg}s`; });
+          if (res && res.texto) { v.texto = String(res.texto).slice(0, 6000); await salvarPastaAtual(x, "Texto pronto."); } else toast((res && res.erro) || "Não deu para transcrever.", true);
+          irPara("referencias", true);
+        }
+        else if (a === "pi-apagar") { x.ideias = x.ideias.filter((i) => i.id !== t.dataset.v); if (await salvarPastaAtual(x)) irPara("referencias", true); }
+        else if (a === "pi-roteiro") { const i = x.ideias.find((y) => y.id === t.dataset.v); const r = $("#pxRoteiro"); if (i && r) { r.value = (r.value.trim() ? r.value.trim() + "\n\n" : "") + `IDEIA: ${i.t}\n\nCENA 1\nFALA: \nIMAGEM: \nTEXTO NA TELA: `; r.focus(); r.scrollIntoView({ block: "center" }); toast("A ideia foi pro roteiro. Escreva as cenas e salve."); } }
+        else if (a === "pasta-pedido") { const txt = pedidoPasta(x); try { await navigator.clipboard.writeText(txt); toast("Pedido copiado. Cole no Claude e traga o roteiro pra cá."); } catch (_) { const ta = document.createElement("textarea"); ta.value = txt; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); toast("Pedido copiado. Cole no Claude e traga o roteiro pra cá."); } catch (__) { toast("Não consegui copiar.", true); } ta.remove(); } }
+        else if (a === "pasta-salvar-roteiro") { x.roteiro = ($("#pxRoteiro").value || "").slice(0, 20000); if (await salvarPastaAtual(x, "Roteiro salvo.")) irPara("referencias", true); }
+        else if (a === "pasta-ver-roteiro") { const txt = ($("#pxRoteiro") && $("#pxRoteiro").value) || x.roteiro || ""; if (!txt.trim()) { toast("Escreva ou cole o roteiro primeiro.", true); return; } abrirRoteiro(txt, x.nome); }
       }
       else if (a === "estrat-dias") { S.estratDias = +t.dataset.v; irPara(S.tela, true); }
       else if (a === "estrat-copiar") { const txt = pedidoEstrategia(S.estratDias || 7); try { await navigator.clipboard.writeText(txt); toast("Pedido copiado. Cole no Claude ou no ChatGPT."); } catch (_) { const ta = document.createElement("textarea"); ta.value = txt; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); toast("Pedido copiado. Cole no Claude ou no ChatGPT."); } catch (__) { toast("Não consegui copiar.", true); } ta.remove(); } }
