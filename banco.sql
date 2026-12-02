@@ -199,5 +199,10 @@ alter table public.perfis add column if not exists divisao text not null default
 -- Vídeos do mesmo produto por dia (Meu perfil). 0 = sem limite, 1 = não repetir produto.
 alter table public.perfis add column if not exists max_produto smallint not null default 0 check (max_produto between 0 and 5);
 
+-- Aba Criar: para qual produto a copy foi modelada e quando foi gravada. Hoje: estratégias salvas.
+alter table public.referencias add column if not exists produto text check (char_length(produto) <= 300);
+alter table public.referencias add column if not exists gravado_em timestamptz;
+alter table public.perfis add column if not exists estrategias jsonb not null default '[]'::jsonb;
+
 -- Avisa o Supabase que as colunas mudaram (sem isso o painel pode dizer "column ... schema cache")
 notify pgrst, 'reload schema';

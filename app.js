@@ -329,7 +329,9 @@
       async mudarAmostra(id, p) { ok(await sb.from("amostras").update(p).eq("id", id)); },
       async apagarAmostra(id) { ok(await sb.from("amostras").delete().eq("id", id)); },
       async referencias() { return ok(await sb.from("referencias").select("*").order("criado_em", { ascending: false })); },
-      async salvarReferencia(r) { ok(await sb.from("referencias").upsert({ id: r.id, link: r.link || "", autor: r.autor || "", texto: r.texto || "", copy: r.copy || "", criado_em: r.criado_em, user_id: uid }, { onConflict: "id" })); },
+      async salvarReferencia(r) { const x = { id: r.id, link: r.link || "", autor: r.autor || "", texto: r.texto || "", copy: r.copy || "", criado_em: r.criado_em, user_id: uid };
+        if (r.produto || r.gravado_em || r.temExtra) { x.produto = r.produto || null; x.gravado_em = r.gravado_em || null; }   // colunas novas: só manda quando usa (banco antigo continua salvando)
+        ok(await sb.from("referencias").upsert(x, { onConflict: "id" })); },
       async apagarReferencia(id) { ok(await sb.from("referencias").delete().eq("id", id)); },
       // Transcrição automática: o painel pede direto à Supadata, com a chave que o aluno colou em Meu perfil.
       // (Sem chave no perfil, tenta a função "transcrever" do Supabase, para quem ligou por lá.)
@@ -954,13 +956,15 @@
           ${vids.length ? `<ul class="dia-videos">${vids.map(linhaVideo).join("")}</ul>` : '<p class="vazio">Use "Lançar no dia" para criar a lista com horários.</p>'}</div>
       </div>`;
     // cada modelo organiza as mesmas peças do seu jeito
+    const ESTRAT = cardEstrategia();
     const COMPOSICAO = {
-      minimal: [KPIS, `<div class="grade g21">${GRAF}${CAT}</div>`, FOCO, `<div class="grade g2">${META}${CANAL}</div>`, PLANO],
-      editorial: [KPIS, `<div class="grade g21 meta-destaque">${META}${CANAL}</div>`, FOCO, `<div class="grade g21">${GRAF}${CAT}</div>`, PLANO],
-      glass: [KPIS, `<div class="grade g21">${GRAF}${CAT}</div>`, FOCO, `<div class="grade g2">${META}${CANAL}</div>`, PLANO],
-      neon: [KPIS, `<div class="grade g21">${GRAF}${CAT}</div>`, `<div class="grade g12 meta-neon">${META}${CANAL}</div>`, FOCO, PLANO]
+      minimal: [KPIS, `<div class="grade g21">${GRAF}${CAT}</div>`, FOCO, `<div class="grade g2">${META}${CANAL}</div>`, PLANO, ESTRAT],
+      editorial: [KPIS, `<div class="grade g21 meta-destaque">${META}${CANAL}</div>`, FOCO, `<div class="grade g21">${GRAF}${CAT}</div>`, PLANO, ESTRAT],
+      glass: [KPIS, `<div class="grade g21">${GRAF}${CAT}</div>`, FOCO, `<div class="grade g2">${META}${CANAL}</div>`, PLANO, ESTRAT],
+      neon: [KPIS, `<div class="grade g21">${GRAF}${CAT}</div>`, `<div class="grade g12 meta-neon">${META}${CANAL}</div>`, FOCO, PLANO, ESTRAT]
     };
     el.innerHTML = `<div class="hoje hoje-${mod}">` + cab + (lembreteManha() || avisoImport()) + cartaoInstalar() + (COMPOSICAO[mod] || COMPOSICAO.minimal).join("") + "</div>";
+    const evr = $("#estratVer"); if (evr) evr.addEventListener("change", () => { S.estratVer = +evr.value || 0; irPara("hoje", true); });
   }
   // Vídeos de hoje: conta só os postados; agendado aparece à parte (na barra, mais claro)
   function kpiVideos(vids, N) {
@@ -1184,10 +1188,95 @@
     return "agendado";
   };
   const linhaVideo = (v) => `<li><span class="hora">${v.hora ? v.hora.slice(0, 5) : "--:--"}</span><span class="prod" title="${esc(v.produto)}">${esc(v.produto)}${v.bloco ? `<small>${{ principal: "Principal", com_vendas: "Com vendas", teste: "Teste" }[v.bloco]}</small>` : ""}</span><button class="st st-${stEf(v)}" type="button" data-acao="status-video" data-id="${v.id}" title="${stEf(v) !== v.status ? "Já passou da hora agendada. Toque para mudar" : "Mudar status"}">${{ rascunho: "A gravar", agendado: "Agendado", postado: "Postado" }[stEf(v)]}</button><button class="x" type="button" data-acao="apagar-video" data-id="${v.id}" aria-label="Apagar">×</button></li>`;
+  // ---------- Estratégia: pedido com os números do período para colar no Claude/ChatGPT, e a resposta salva no painel ----------
+  const lerEstrategias = () => (Array.isArray(S.perfil && S.perfil.estrategias) ? S.perfil.estrategias : []);
+  function pedidoEstrategia(dias) {
+    const fim = S.ultimo || somaDias(hojeISO(), -1), ini = somaDias(fim, -(dias - 1)), fimAnt = somaDias(ini, -1), iniAnt = somaDias(fimAnt, -(dias - 1));
+    const t = somar(entre(ini, fim)), ta = somar(entre(iniAnt, fimAnt));
+    const varp = (a, b) => (b ? `${a >= b ? "+" : ""}${Math.round((a / b - 1) * 100)}%` : "sem base");
+    const per = periodo(fim.slice(0, 7)), tMes = somar(entre(per.ini, per.fim));
+    const an = analiseProdutos(), [dp, dc, dt] = divisaoDia();
+    const prods = new Map(); entre(ini, fim, valido).forEach((p) => { const x = prods.get(p.chave) || { nome: p.nome, g: 0, c: 0, i: 0 }; x.g += p.g; x.c += p.c; x.i += p.i; prods.set(p.chave, x); });
+    const tend = new Map(an.lista.map((x) => [x.chave, x]));
+    const topP = [...prods.entries()].sort((a, b) => b[1].c - a[1].c).slice(0, 10).map(([k, x]) => { const y = tend.get(k); return `- ${x.nome.slice(0, 80)}: ${real(x.c)} de comissão, ${num(x.i)} itens${y ? `, ${y.tend}${y.var != null ? ` (${y.var >= 0 ? "+" : ""}${Math.round(y.var)}%)` : ""}, sinal ${y.sinal}` : ""}${y && y.esgotado ? ", ESGOTADO" : ""}`; });
+    const esfr = an.lista.filter((x) => x.tend === "Esfriando").slice(0, 5).map((x) => `- ${x.nome.slice(0, 80)} (${x.var != null ? Math.round(x.var) + "%" : ""})`);
+    const vids = new Map(); entre(ini, fim, (p) => valido(p) && p.conteudo_id).forEach((p) => { const x = vids.get(p.conteudo_id) || { id: p.conteudo_id, c: 0, ped: new Set(), prods: new Set(), tipo: p.tipo_conteudo || "" }; x.c += p.c; x.ped.add(p.pedido_id); x.prods.add(p.nome.slice(0, 50)); vids.set(p.conteudo_id, x); });
+    const topV = [...vids.values()].sort((a, b) => b.c - a.c).slice(0, 5).map((x) => { const q = postadoPeloId(x.id); return `- ${x.tipo || "Conteúdo"}${q ? " postado em " + dataBR(q) : ""}: ${[...x.prods].join(" + ")}, ${x.ped.size} pedidos, ${real(x.c)} de comissão`; });
+    const testes = S.amostras.filter((a) => a.decisao === "testando").map((a) => `- ${a.produto.slice(0, 80)}${a.prazo_postar ? " (postar até " + dataBR(a.prazo_postar) + ")" : ""}`);
+    const ineP = t.g + t.gIne ? Math.round(t.gIne / (t.g + t.gIne) * 100) : 0;
+    return [
+      `Você é meu estrategista de TikTok Shop. Analise SÓ os números abaixo (não invente dado que não está aqui) e me diga o que fazer nos próximos ${dias} dias.`,
+      ``,
+      `MEUS NÚMEROS — últimos ${dias} dias (${dataBR(ini)} a ${dataBR(fim)}), comparando com os ${dias} dias anteriores:`,
+      `- Vendas: ${real(t.g)} (${varp(t.g, ta.g)}) · Comissão: ${real(t.c)} (${varp(t.c, ta.c)}) · Pedidos: ${num(t.pedidos)} (${varp(t.pedidos, ta.pedidos)}) · Ticket médio: ${real(t.ticket)}`,
+      `- Inelegível: ${ineP}% das vendas`,
+      `- Meta do mês: ${S.perfil.meta_gmv ? real(S.perfil.meta_gmv) + `, já tenho ${real(tMes.g)}` : "não definida"}`,
+      `- Eu posto ${+S.perfil.meta_videos || 15} vídeos por dia, divididos ${dp}% principais, ${dc}% com vendas e ${dt}% testes${maxProduto() ? `, no máximo ${maxProduto()} vídeo(s) do mesmo produto por dia` : ""}.`,
+      ``, `PRODUTOS QUE MAIS DERAM COMISSÃO NO PERÍODO (com a tendência dos últimos ${S.janela} dias):`, ...(topP.length ? topP : ["- nenhuma venda no período"]),
+      ``, `ESFRIANDO:`, ...(esfr.length ? esfr : ["- nenhum"]),
+      ``, `VÍDEOS QUE MAIS VENDERAM NO PERÍODO:`, ...(topV.length ? topV : ["- nenhum vídeo com venda no período"]),
+      ``, `AMOSTRAS EM TESTE:`, ...(testes.length ? testes : ["- nenhuma"]),
+      ``,
+      `RESPONDA EM TÓPICOS CURTOS, em português simples:`,
+      `1. O que está funcionando (e por quê, pelos números).`,
+      `2. O que parar ou mudar.`,
+      `3. Produtos para focar nos próximos ${dias} dias, com quantos vídeos por dia de cada (respeitando a minha divisão e o meu limite por produto).`,
+      `4. Ideias de gancho ou ângulo novo para os 3 principais.`,
+      `5. O que testar.`,
+      `6. Uma meta simples para os próximos ${dias} dias.`,
+      `Sem promessa de resultado. Se faltar informação para decidir algo, diga o que eu preciso olhar.`
+    ].join("\n");
+  }
+  function cardEstrategia() {
+    const l = lerEstrategias(), dias = S.estratDias || 7, atual = l[S.estratVer || 0];
+    return `<div class="card estrategia" id="cardEstrategia"><div class="card-topo"><h2>Estratégia</h2><span class="sub">o que fazer agora, a partir dos seus números</span></div>
+      <div class="controles" style="margin-bottom:10px"><div class="chips">${[7, 14, 30].map((d) => `<button class="chip" type="button" data-acao="estrat-dias" data-v="${d}" aria-pressed="${dias === d}">Últimos ${d} dias</button>`).join("")}</div>
+        <span class="espaco"></span><button class="btn pequeno" type="button" data-acao="estrat-copiar">Copiar pedido de estratégia</button></div>
+      <p class="frase" style="margin-top:0">Cole no Claude ou no ChatGPT. Depois traga a resposta pra cá e salve: ela fica aqui pra você seguir e comparar nas próximas semanas.</p>
+      <textarea class="inp" id="estratTexto" rows="4" placeholder="Cole aqui a estratégia que o Claude devolveu"></textarea>
+      <div class="controles" style="justify-content:flex-end;margin-top:8px"><button class="btn sec pequeno" type="button" data-acao="estrat-salvar">Salvar estratégia</button></div>
+      ${atual ? `<div class="estrat-salva"><div class="controles"><p class="lbl" style="margin:0">Estratégia de ${dataBR(String(atual.em).slice(0, 10))} · últimos ${atual.dias} dias</p><span class="espaco"></span>${l.length > 1 ? `<select class="inp" id="estratVer" style="width:auto" aria-label="Ver estratégia anterior">${l.map((x, k) => `<option value="${k}"${k === (S.estratVer || 0) ? " selected" : ""}>${dataBR(String(x.em).slice(0, 10))}${k === 0 ? " (atual)" : ""}</option>`).join("")}</select>` : ""}<button class="link" type="button" data-acao="estrat-apagar" data-k="${S.estratVer || 0}">Apagar</button></div><div class="estrat-texto">${esc(atual.texto)}</div></div>` : ""}
+    </div>`;
+  }
+  // Detalhe de um vídeo: tudo o que o extrato de pedidos mostra sobre ele (todo o período)
+  function abrirVideo(id) {
+    const ps = S.pedidos.filter((p) => p.conteudo_id === id); if (!ps.length) return;
+    const val = ps.filter(valido), ine = ps.filter((p) => p.cat === "ine");
+    const user = String(S.perfil.tiktok || "").replace(/^@/, "").trim(), tipo = ps[0].tipo_conteudo || "Conteúdo";
+    const prim0 = ps.map((p) => p.dia).sort()[0] || "", pid = postadoPeloId(id), postado = pid && prim0 && pid <= prim0 && pid >= somaDias(prim0, -90) ? pid : "";   // data que vem do ID do vídeo, só se fizer sentido
+    const soma = (l, k) => l.reduce((t, p) => t + (+p[k] || 0), 0);
+    const g = soma(val, "g"), c = soma(val, "c"), itens = soma(val, "i"), reemb = soma(ps, "reembolsados"), pedidos = new Set(val.map((p) => p.pedido_id)).size;
+    const prim = val.map((p) => p.dia).sort()[0] || "", base48 = postado || prim, ate48 = base48 ? somaDias(base48, 2) : "";
+    const it48 = base48 ? soma(val.filter((p) => p.dia <= ate48), "i") : 0;
+    const prods = new Map(); ps.forEach((p) => { const x = prods.get(p.chave) || { nome: p.nome, g: 0, i: 0, rb: 0, ine: 0 }; if (valido(p)) { x.g += p.g; x.i += p.i; } x.rb += +p.reembolsados || 0; if (p.cat === "ine") x.ine += +p.itens || 0; prods.set(p.chave, x); });
+    const meses = new Map(); val.forEach((p) => { const x = meses.get(p.mes) || { g: 0, c: 0, i: 0 }; x.g += p.g; x.c += p.c; x.i += p.i; meses.set(p.mes, x); });
+    const ms = [...meses.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+    const nomeM = (k) => `${MESES[+k.slice(5, 7) - 1]}/${k.slice(0, 4)}`;
+    const pctIne = ps.length ? Math.round(ine.length / ps.length * 100) : 0;
+    const antigo = $("#videoDet"); if (antigo) antigo.remove();
+    const d = document.createElement("div"); d.id = "videoDet"; d.className = "roteiro-tela"; d.setAttribute("role", "dialog"); d.setAttribute("aria-label", "Detalhe do vídeo");
+    d.innerHTML = `<div class="roteiro-caixa video-det">
+      <div class="roteiro-topo"><div><p class="rot">Detalhe do vídeo</p><h2>${esc([...prods.values()].sort((a, b) => b.g - a.g)[0].nome.slice(0, 70))}</h2>
+        <p class="sub">${esc(tipo)}${postado ? " · postado em " + dataBR(postado) : ""}${user && /v[ií]deo/i.test(tipo) ? ` · <a href="https://www.tiktok.com/@${encodeURIComponent(user)}/video/${esc(id)}" target="_blank" rel="noopener">Ver no TikTok</a>` : ""}</p></div>
+        <div class="controles"><button class="btn pequeno" type="button" data-fechar>Fechar</button></div></div>
+      <div class="vd-kpis"><div><b>${real(g)}</b><span>em vendas</span></div><div><b>${num(itens)} itens</b><span>${base48 ? `${num(it48)} nas primeiras 48h` : "&nbsp;"}</span></div><div><b>${real(c)}</b><span>de comissão</span></div><div><b>${num(pedidos)}</b><span>pedidos</span></div></div>
+      <p class="frase">${reemb ? `${num(reemb)} ${reemb === 1 ? "item reembolsado" : "itens reembolsados"}. ` : ""}${ine.length ? `${pctIne}% dos pedidos inelegíveis (não geram comissão). ` : ""}${prim ? `Primeira venda em ${dataBR(prim)}.` : ""}</p>
+      <h3 class="vd-tit">Vendas mês a mês</h3>
+      ${ms.length === 1 ? `<p class="frase">Vendeu tudo em ${nomeM(ms[0][0])}.</p>` : `<div class="tabela-caixa"><table><thead><tr><th>Mês</th><th class="num">Itens</th><th class="num">Vendas</th><th class="num">Comissão</th></tr></thead><tbody>${ms.map(([k, x]) => `<tr><td>${nomeM(k)}</td><td class="num">${num(x.i)}</td><td class="num">${real(x.g)}</td><td class="num"><b>${real(x.c)}</b></td></tr>`).join("")}</tbody></table></div>`}
+      <h3 class="vd-tit">Produtos deste vídeo</h3>
+      <ul class="vd-prods">${[...prods.values()].sort((a, b) => b.g - a.g).map((x) => `<li><b>${esc(x.nome)}</b><span>${real(x.g)} · ${num(x.i)} ${x.i === 1 ? "vendido" : "vendidos"}${x.rb ? ` · ${num(x.rb)} ${x.rb === 1 ? "reembolso" : "reembolsos"}` : ""}${x.ine ? ` · ${num(x.ine)} inelegível` : ""}</span></li>`).join("")}</ul>
+    </div>`;
+    document.body.appendChild(d); document.body.classList.add("com-roteiro");
+    const fechar = () => { d.remove(); document.body.classList.remove("com-roteiro"); };
+    d.addEventListener("click", (e) => { if (e.target === d || e.target.closest("[data-fechar]")) fechar(); });
+    d.addEventListener("keydown", (e) => { if (e.key === "Escape") fechar(); });
+    const b = d.querySelector("[data-fechar]"); if (b) b.focus();
+  }
   async function telaVideos(el) {
     S.videosDia = await API.videos(S.diaVideos, S.diaVideos);
     const nomes = [...new Set(analiseProdutos().lista.map((x) => x.nome))];
-    const fim = S.ultimo || somaDias(hojeISO(), -1), ini = somaDias(fim, -29), m = new Map();
+    const PER_V = { 7: "7 dias", 30: "30 dias", 90: "90 dias", tudo: "Todo o período" }, perV = PER_V[S.vidPer] ? S.vidPer : "30";
+    const fim = S.ultimo || somaDias(hojeISO(), -1), ini = perV === "tudo" ? "0000-01-01" : somaDias(fim, -(+perV - 1)), m = new Map();
     entre(ini, fim, (p) => valido(p) && p.conteudo_id).forEach((p) => { const x = m.get(p.conteudo_id) || { id: p.conteudo_id, tipo: p.tipo_conteudo || "", prods: new Set(), ped: new Set(), g: 0, c: 0 }; x.prods.add(p.nome); x.ped.add(p.pedido_id); x.g += p.g; x.c += p.c; m.set(p.conteudo_id, x); });
     const conts = [...m.values()].sort((a, b) => b.c - a.c).slice(0, 25);
     const user = String(S.perfil.tiktok || "").replace(/^@/, "").trim();
@@ -1215,8 +1304,9 @@
             <button class="btn pequeno" type="submit">Adicionar</button>
           </form>
           <p class="frase">Toque no status para mudar: A gravar, Agendado, Postado. Quando o Claude agendar no TikTok Studio, peça pra ele marcar aqui também.</p></div>
-        <div class="card"><div class="card-topo"><h2>Vídeos que mais venderam</h2><span class="sub">30 dias, por comissão</span></div>
-          ${conts.length ? `<div class="tabela-caixa"><table><thead><tr><th>Vídeo</th><th>Produto</th><th class="num">Pedidos</th><th class="num">Comissão</th></tr></thead><tbody>${conts.map((x) => { const quando = postadoPeloId(x.id); return `<tr><td>${user && /v[ií]deo/i.test(x.tipo) ? `<a href="https://www.tiktok.com/@${encodeURIComponent(user)}/video/${esc(x.id)}" target="_blank" rel="noopener">${quando ? "Postado " + dataBR(quando) : "Abrir"}</a>` : esc(x.tipo || "Conteúdo") + (quando ? " · " + dataBR(quando) : "")}</td><td><div class="td-nome" style="max-width:220px">${esc([...x.prods].join(", "))}</div></td><td class="num">${x.ped.size}</td><td class="num"><b>${real(x.c)}</b></td></tr>`; }).join("")}</tbody></table></div>` : '<p class="vazio">Nenhuma venda com vídeo nos últimos 30 dias.</p>'}
+        <div class="card"><div class="card-topo"><h2>Vídeos que mais venderam</h2><span class="sub">${PER_V[perV].toLowerCase()}, por comissão · toque no vídeo para ver o detalhe</span></div>
+          <div class="chips" style="margin:-4px 0 10px">${Object.entries(PER_V).map(([k, n]) => `<button class="chip" type="button" data-acao="vid-per" data-v="${k}" aria-pressed="${perV === k}">${n}</button>`).join("")}</div>
+          ${conts.length ? `<div class="tabela-caixa"><table><thead><tr><th>Vídeo</th><th>Produto</th><th class="num">Pedidos</th><th class="num">Comissão</th></tr></thead><tbody>${conts.map((x) => { const quando = postadoPeloId(x.id); return `<tr class="linha-clica" data-acao="video-det" data-id="${esc(x.id)}" tabindex="0" title="Ver o detalhe do vídeo"><td>${user && /v[ií]deo/i.test(x.tipo) ? `<a href="https://www.tiktok.com/@${encodeURIComponent(user)}/video/${esc(x.id)}" target="_blank" rel="noopener">${quando ? "Postado " + dataBR(quando) : "Abrir"}</a>` : esc(x.tipo || "Conteúdo") + (quando ? " · " + dataBR(quando) : "")}</td><td><div class="td-nome" style="max-width:220px">${esc([...x.prods].join(", "))}</div></td><td class="num">${x.ped.size}</td><td class="num"><b>${real(x.c)}</b></td></tr>`; }).join("")}</tbody></table></div>` : '<p class="vazio">Nenhuma venda com vídeo nesse período.</p>'}
           <p class="frase">Grave de novo o formato dos vídeos do topo: mesmo gancho, produto parecido. ${user ? "" : "Coloque seu @ em Meu perfil para abrir os vídeos daqui."}</p></div>
       </div>`;
     $("#diaVideos").addEventListener("change", (e) => { S.diaVideos = e.target.value || hojeISO(); telaVideos(el); });
@@ -1513,6 +1603,8 @@
   /* ---------- CRIAR (modelar copy) ---------- */
   const MUDA = [["gancho", "Gancho", "a primeira frase, que para o dedo"], ["jeito", "Jeito de falar", "as palavras e o ritmo, pro meu jeito"], ["historia", "História", "a situação contada no meio"], ["dor", "Dor de abertura", "o problema que abre o vídeo"], ["oferta", "Oferta", "preço, condição e motivo pra comprar agora"], ["antecipacao", "Antecipação e curiosidade", "gancho forte e descoberta guardada até o fim"]];
   const autorDo = (link) => { const m = String(link || "").match(/@([\w.]+)/); return m ? "@" + m[1] : ""; };
+  // produto escolhido no passo 1 da aba Criar (para qual produto a copy foi modelada)
+  const prodModelado = () => { const f = S.refForm || {}; return String((f.modo === "meu" ? f.produto : f.modo === "outro" ? f.outro : f.mesmo) || "").trim().slice(0, 300); };
   const tituloDa = (r) => r.titulo || (r.texto ? r.texto.split(/\s+/).slice(0, 12).join(" ") + "…" : "Referência TikTok Shop");
   function nomesProdutos() { return [...new Set([...analiseProdutos().lista.map((x) => x.nome), ...S.amostras.map((a) => a.produto)])]; }
   function pedidoCopy(r) {
@@ -1566,7 +1658,12 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
     const meta = (l) => /\b(palavras|segundos)\b.*(\d)/i.test(l) && /(fala lida|total|preenchendo|deve fechar|contagem)/i.test(l);
     const cenas = []; let atual = null;
     const temMarca = corpo.some((l) => marcaCena(l) || marcaParte(l));
-    const nova = (nome) => { atual = { parte: nome, fala: [], imagem: [], texto: [] }; cenas.push(atual); };
+    const nova = (nome) => { atual = { parte: nome, fala: [], imagem: [], texto: [], vozes: [] }; cenas.push(atual); quem = ""; };
+    // PERSONAGEM 1: / PERSONAGEM 2 (mãe): separa as falas de cada um
+    let quem = "";
+    const rePers = /^(PERSONAGEM\s*\d{1,2}|P\d{1,2})\s*(\(([^)]{1,30})\))?\s*:\s*(.*)$/i;
+    const nomePers = (m) => { const n = m[1].replace(/^P(\d)/i, "Personagem $1").replace(/\s+/g, " ").replace(/^personagem/i, "Personagem"); return m[3] ? `${n} (${m[3].trim()})` : n; };
+    const poeFala = (t) => { let m; if ((m = t.match(rePers))) { quem = nomePers(m); t = m[4]; if (!t) return; } atual.fala.push(t); atual.vozes.push({ q: quem, t }); };
     corpo.forEach((l) => {
       if (!l || meta(l)) return;
       if (temMarca && !atual && !marcaCena(l) && !marcaParte(l)) return;   // comentário do Claude antes da primeira cena
@@ -1574,17 +1671,17 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
       if (marcaParte(l)) { nova(l.replace(/^\[|\]$/g, "").replace(/^\d+\s*[.)-]\s*/, "").replace(/:$/, "").trim()); return; }
       if (!atual) nova("");
       let m;
-      if ((m = l.match(/^FALA\s*:\s*(.*)$/i))) atual.fala.push(m[1]);
+      if ((m = l.match(/^FALA\s*(?:\(([^)]{1,40})\))?\s*:\s*(.*)$/i))) { if (m[1] && /personagem|^p\d/i.test(m[1])) poeFala(m[1].trim() + ": " + m[2]); else poeFala(m[2]); }
       else if ((m = l.match(/^(IMAGEM|CENA|TELA|VISUAL)\s*:\s*(.*)$/i))) atual.imagem.push(m[2]);
       else if ((m = l.match(/^TEXTO NA TELA\s*:\s*(.*)$/i))) { if (!/^\(?(nenhum|sem texto|-|n[aã]o tem)\)?\.?$/i.test(m[1].trim())) atual.texto.push(m[1]); }
-      else atual.fala.push(l);
+      else poeFala(l);
     });
     const parte = (x) => {
       if (!x) return "";
       let y = x.replace(/^[(\[]|[)\]]$/g, "").replace(/\b(cerca de|aprox\.?|aproximadamente|~)\s*/gi, "").replace(/\s*,\s*(\d+\s*(s|seg|segundos)\b)/i, " · $1").replace(/\s+/g, " ").trim().toLowerCase();
       return y.charAt(0).toUpperCase() + y.slice(1);
     };
-    return { cenas: cenas.map((c) => ({ parte: parte(c.parte), fala: c.fala.join(" "), imagem: c.imagem.join(" "), texto: c.texto.join(" ") })).filter((c) => c.fala || c.imagem), ganchos };
+    return { cenas: cenas.map((c) => ({ parte: parte(c.parte), fala: c.fala.join(" "), imagem: c.imagem.join(" "), texto: c.texto.join(" "), vozes: c.vozes.some((v) => v.q) ? c.vozes : [] })).filter((c) => c.fala || c.imagem), ganchos };
   }
   // Uma copy pode trazer mais de um roteiro ("ROTEIRO 1", "VERSÃO 2", "OPÇÃO B"... ou a CENA 1 recomeçando). Separa cada um.
   function separarRoteiros(txt) {
@@ -1602,6 +1699,7 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
     const lista = marcas.map((m, n) => ({ titulo: m.nome, ...cenasDaCopy(linhas.slice(m.k, n + 1 < marcas.length ? marcas[n + 1].k : linhas.length).join("\n")) })).filter((r) => r.cenas.length);
     return lista.length ? lista : [{ titulo: "", ...cenasDaCopy(txt) }];
   }
+  const lacunas = (t) => esc(t).replace(/\[([^\]]*)\]/g, '<span class="r-lacuna">[$1]</span>');
   function abrirRoteiro(txt, produto, qual) {
     const roteiros = separarRoteiros(txt), n = Math.min(Math.max(0, qual || 0), roteiros.length - 1);
     const { cenas, ganchos, titulo } = roteiros[n];
@@ -1615,7 +1713,7 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
         <div class="controles"><button class="btn sec pequeno" type="button" data-acao="imprimir-roteiro">Imprimir</button><button class="btn pequeno" type="button" data-acao="fechar-roteiro">Fechar</button></div></div>
       ${abas}
       <div class="roteiro-colunas${comCena ? "" : " uma"}"><span>Áudio / fala</span>${comCena ? "<span>Imagem / cena</span>" : ""}</div>
-      ${cenas.map((c, i) => `<div class="roteiro-linha${comCena ? "" : " uma"}"><div class="r-fala"><p class="rot">Fala ${i + 1}${c.parte ? " · " + esc(c.parte) : ""}</p><p>${esc(c.fala || "(sem fala)").replace(/\[([^\]]*)\]/g, '<span class="r-lacuna">[$1]</span>')}</p>${c.texto ? `<p class="r-texto">Texto na tela: <b>${esc(c.texto)}</b></p>` : ""}</div>${comCena ? `<div class="r-cena"><p class="rot">Cena ${i + 1}</p><p>${c.imagem ? esc(c.imagem) : "<i>sem cena descrita</i>"}</p></div>` : ""}</div>`).join("") || '<p class="vazio">Não achei cenas nessa copy.</p>'}
+      ${cenas.map((c, i) => `<div class="roteiro-linha${comCena ? "" : " uma"}"><div class="r-fala"><p class="rot">Fala ${i + 1}${c.parte ? " · " + esc(c.parte) : ""}</p>${c.vozes.length ? c.vozes.map((v) => `<p class="r-voz r-p${(+((v.q.match(/\d+/) || [0])[0]) % 4) || 0}">${v.q ? `<b>${esc(v.q)}</b>` : ""}${lacunas(v.t)}</p>`).join("") : `<p>${lacunas(c.fala || "(sem fala)")}</p>`}${c.texto ? `<p class="r-texto">Texto na tela: <b>${esc(c.texto)}</b></p>` : ""}</div>${comCena ? `<div class="r-cena"><p class="rot">Cena ${i + 1}</p><p>${c.imagem ? esc(c.imagem) : "<i>sem cena descrita</i>"}</p></div>` : ""}</div>`).join("") || '<p class="vazio">Não achei cenas nessa copy.</p>'}
       ${ganchos.length ? `<div class="roteiro-ganchos"><p class="rot">Ganchos para testar</p><ol>${ganchos.map((g) => `<li>${esc(g)}</li>`).join("")}</ol></div>` : ""}
     </div>`;
     document.body.appendChild(m); document.body.classList.add("com-roteiro");
@@ -1626,7 +1724,10 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
   async function telaCriar(el) {
     S.refForm = S.refForm || { modo: "mesmo", produto: "", outro: "", muda: { gancho: true, jeito: true, antecipacao: true }, sabe: "" };
     const refs = S.refs || [], prontas = refs.filter((r) => r.copy).length;
-    let lista = S.refFiltro === "prontas" ? refs.filter((r) => r.copy) : refs;
+    let lista = S.refFiltro === "prontas" ? refs.filter((r) => r.copy) : S.refFiltro === "gravar" ? refs.filter((r) => r.copy && !r.gravado_em) : S.refFiltro === "gravadas" ? refs.filter((r) => r.gravado_em) : refs;
+    const prodsRef = [...new Set(refs.map((x) => x.produto).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt-BR"));
+    if (S.refProd) lista = lista.filter((x) => x.produto === S.refProd);
+    const aGravar = refs.filter((x) => x.copy && !x.gravado_em).length, gravadas = refs.filter((x) => x.gravado_em).length;
     if (S.refBusca) { const b = S.refBusca.toLowerCase(); lista = lista.filter((r) => (tituloDa(r) + " " + (r.autor || "") + " " + (r.texto || "")).toLowerCase().includes(b)); }
     const r = refs.find((x) => x.id === S.refSel);
     const temClaude = !!(await usarClaude());
@@ -1638,9 +1739,10 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
             <textarea class="inp" id="refTexto" rows="3" placeholder="O que a pessoa fala no vídeo (opcional: só com o link, o Claude transcreve)"></textarea>
             <button class="btn pequeno" type="submit">Adicionar referência</button>
           </form>
-          <div class="chips" style="margin:14px 0 10px"><button class="chip" type="button" data-acao="ref-filtro" data-v="" aria-pressed="${!S.refFiltro}">Todas</button><button class="chip" type="button" data-acao="ref-filtro" data-v="prontas" aria-pressed="${S.refFiltro === "prontas"}">Com copy pronta (${prontas})</button></div>
+          <div class="chips" style="margin:14px 0 10px"><button class="chip" type="button" data-acao="ref-filtro" data-v="" aria-pressed="${!S.refFiltro}">Todas</button><button class="chip" type="button" data-acao="ref-filtro" data-v="prontas" aria-pressed="${S.refFiltro === "prontas"}">Com copy pronta (${prontas})</button><button class="chip" type="button" data-acao="ref-filtro" data-v="gravar" aria-pressed="${S.refFiltro === "gravar"}">A gravar (${aGravar})</button><button class="chip" type="button" data-acao="ref-filtro" data-v="gravadas" aria-pressed="${S.refFiltro === "gravadas"}">Gravadas (${gravadas})</button></div>
+          ${prodsRef.length ? `<select class="inp" id="refProdFiltro" style="margin-bottom:8px" aria-label="Filtrar por produto modelado"><option value="">Todos os produtos</option>${prodsRef.map((n) => `<option${n === S.refProd ? " selected" : ""}>${esc(n)}</option>`).join("")}</select>` : ""}
           <input class="inp" id="refBusca" type="search" placeholder="Buscar" value="${esc(S.refBusca || "")}">
-          <ul class="refs">${lista.map((x) => `<li><button type="button" data-acao="ref" data-id="${esc(x.id)}" aria-pressed="${x.id === S.refSel}">${x.copy ? '<span class="selo sobe">Copy pronta</span>' : ""}<b>${esc(tituloDa(x))}</b><small>${esc(x.autor || "")}</small></button></li>`).join("") || '<li><p class="vazio">Nenhuma referência ainda. Cole o link e o texto de um vídeo que vendeu.</p></li>'}</ul>
+          <ul class="refs">${lista.map((x) => `<li><button type="button" data-acao="ref" data-id="${esc(x.id)}" aria-pressed="${x.id === S.refSel}">${x.gravado_em ? '<span class="selo">Gravada</span>' : x.copy ? '<span class="selo sobe">Copy pronta</span>' : ""}<b>${esc(tituloDa(x))}</b><small>${x.produto ? "Para: " + esc(x.produto.slice(0, 50)) + (x.autor ? " · " : "") : ""}${esc(x.autor || "")}</small></button></li>`).join("") || '<li><p class="vazio">Nenhuma referência ainda. Cole o link e o texto de um vídeo que vendeu.</p></li>'}</ul>
         </div>
         <div class="criar-dir">${r ? `
           <div class="card"><div class="card-topo"><h2>${esc(tituloDa(r))}</h2>${r.copy ? '<span class="espaco"></span><button class="btn pequeno" type="button" data-acao="ver-roteiro">Ver roteiro de gravação</button>' : ""}</div>
@@ -1671,7 +1773,8 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
             <textarea class="inp copy-pronta" id="refCopy" rows="14" placeholder="A copy aparece aqui.">${esc(S.rascunhoCopy && S.rascunhoCopy.id === r.id ? S.rascunhoCopy.v : (r.copy || ""))}</textarea>
             <div class="controles" style="justify-content:flex-end;margin-top:10px">
               <button class="link" type="button" data-acao="apagar-ref">Apagar referência</button>
-              <button class="btn sec pequeno" type="button" data-acao="agenda-ref">Mandar pra agenda de hoje</button>
+              <span class="agenda-dia"><label class="lbl" for="refDia" style="margin:0">Mandar pra agenda de</label><input class="inp" id="refDia" type="date" value="${hojeISO()}"><button class="btn sec pequeno" type="button" data-acao="agenda-ref">Mandar</button></span>
+              <button class="btn sec pequeno" type="button" data-acao="gravei-ref" aria-pressed="${!!r.gravado_em}">${r.gravado_em ? "Gravada ✓ (desfazer)" : "Marcar como gravada"}</button>
               <button class="btn sec pequeno" type="button" data-acao="ver-roteiro">Ver roteiro de gravação</button>
               <button class="btn pequeno" type="button" data-acao="salvar-copy">Salvar copy</button>
             </div></div>`
@@ -1683,6 +1786,7 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
       const nova = { id: "r" + Date.now(), link: link.slice(0, 400), autor: autorDo(link), texto: texto.slice(0, 6000), copy: "", criado_em: new Date().toISOString() };
       try { await API.salvarReferencia(nova); S.refs = [nova, ...(S.refs || [])]; S.refSel = nova.id; telaCriar(el); toast(texto ? "Referência adicionada." : "Referência salva. Clique em Transcrever automático."); } catch (er) { toast(traduz(er), true); }
     });
+    const rpf = $("#refProdFiltro"); if (rpf) rpf.addEventListener("change", () => { S.refProd = rpf.value; telaCriar(el); });
     $("#refBusca").addEventListener("input", (e) => { S.refBusca = e.target.value; clearTimeout(telaCriar.t); telaCriar.t = setTimeout(() => telaCriar(el).then(() => { const b = $("#refBusca"); b.focus(); b.setSelectionRange(b.value.length, b.value.length); }), 250); });
     if (r) {
       const p = $("#refProduto"); if (p) p.addEventListener("change", () => { S.refForm.produto = p.value; });
@@ -1730,13 +1834,27 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
       else if (a === "passo") {
         const k = t.dataset.k, passos = { ...(S.perfil.passos || {}) }; passos[k] = !passos[k];
         await API.salvarPerfil({ passos }); S.perfil.passos = passos; irPara("hoje");
-      } else if (a === "ref") { S.refSel = t.dataset.id; irPara("criar"); }
+      } else if (a === "ref") {
+        S.refSel = t.dataset.id; const rr = (S.refs || []).find((x) => x.id === S.refSel);
+        if (rr && rr.produto) { const meus = nomesProdutos(); S.refForm = { ...(S.refForm || {}), muda: (S.refForm && S.refForm.muda) || { gancho: true, jeito: true, antecipacao: true }, sabe: (S.refForm && S.refForm.sabe) || "", ...(meus.includes(rr.produto) ? { modo: "meu", produto: rr.produto } : { modo: "outro", outro: rr.produto }) }; }
+        irPara("criar");
+      }
+      else if (a === "estrat-dias") { S.estratDias = +t.dataset.v; irPara(S.tela, true); }
+      else if (a === "estrat-copiar") { const txt = pedidoEstrategia(S.estratDias || 7); try { await navigator.clipboard.writeText(txt); toast("Pedido copiado. Cole no Claude ou no ChatGPT."); } catch (_) { const ta = document.createElement("textarea"); ta.value = txt; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); toast("Pedido copiado. Cole no Claude ou no ChatGPT."); } catch (__) { toast("Não consegui copiar.", true); } ta.remove(); } }
+      else if (a === "estrat-salvar") {
+        const tx = ($("#estratTexto").value || "").trim(); if (!tx) { toast("Cole a estratégia que o Claude devolveu.", true); return; }
+        const nova = [{ em: new Date().toISOString(), dias: S.estratDias || 7, texto: tx.slice(0, 8000) }, ...lerEstrategias()].slice(0, 12);
+        try { await API.salvarPerfil({ estrategias: nova }); S.perfil.estrategias = nova; S.estratVer = 0; toast("Estratégia salva."); irPara(S.tela, true); } catch (er) { toast(traduz(er), true); }
+      }
+      else if (a === "estrat-apagar") { if (!confirm("Apagar esta estratégia salva?")) return; const nova = lerEstrategias().filter((_, k) => k !== +t.dataset.k); try { await API.salvarPerfil({ estrategias: nova }); S.perfil.estrategias = nova; S.estratVer = 0; irPara(S.tela, true); } catch (er) { toast(traduz(er), true); } }
+      else if (a === "vid-per") { S.vidPer = t.dataset.v; irPara("videos", true); }
+      else if (a === "video-det") { if (e.target.closest("a")) return; abrirVideo(t.dataset.id); }
       else if (a === "ref-filtro") { S.refFiltro = t.dataset.v; irPara("criar", true); }
       else if (a === "ref-modo") { const ta = $("#refCopy"); if (ta) S.rascunhoCopy = { id: S.refSel, v: ta.value }; S.refForm.modo = t.dataset.v; irPara("criar", true); }
       else if (a === "atualizar-refs") { S.refs = await API.referencias(); const r2 = S.refs.find((x) => x.id === S.refSel); toast(r2 && r2.texto ? "Texto chegou. Agora é só gerar." : "Ainda sem texto. Espere o Claude terminar e clique de novo."); irPara("criar", true); }
       else if (a === "fechar-roteiro") { const m = $("#roteiroCenas"); if (m) m.remove(); document.body.classList.remove("com-roteiro"); }
       else if (a === "imprimir-roteiro") { window.print(); }
-      else if (a === "gerar" || a === "copiar-pedido" || a === "salvar-copy" || a === "agenda-ref" || a === "apagar-ref" || a === "salvar-texto" || a === "transcrever" || a === "ver-roteiro") {
+      else if (a === "gerar" || a === "copiar-pedido" || a === "salvar-copy" || a === "agenda-ref" || a === "gravei-ref" || a === "apagar-ref" || a === "salvar-texto" || a === "transcrever" || a === "ver-roteiro") {
         const r = (S.refs || []).find((x) => x.id === S.refSel); if (!r) return;
         if (a === "ver-roteiro") {
           const txt = ($("#refCopy") && $("#refCopy").value) || r.copy || "";
@@ -1760,11 +1878,17 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
         if ((a === "gerar" || a === "copiar-pedido") && !r.texto) { toast("Falta o texto do vídeo. Cole o que a pessoa fala.", true); return; }
         if (a === "gerar") await gerarCopy(r, t);
         else if (a === "copiar-pedido") { const txt = pedidoCopy(r); try { await navigator.clipboard.writeText(txt); toast("Pedido copiado. Cole no Claude."); } catch (_) { const ta = document.createElement("textarea"); ta.value = txt; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); toast("Pedido copiado. Cole no Claude."); } catch (__) { toast("Não consegui copiar.", true); } ta.remove(); } }
-        else if (a === "salvar-copy") { r.copy = $("#refCopy").value; await API.salvarReferencia(r); toast("Copy salva."); S.rascunhoCopy = null; irPara("criar", true); }
+        else if (a === "salvar-copy") { r.copy = $("#refCopy").value; const pm = prodModelado(); if (pm) r.produto = pm; try { await API.salvarReferencia(r); } catch (er) { toast(traduz(er), true); return; } toast("Copy salva."); S.rascunhoCopy = null; irPara("criar", true); }
+        else if (a === "gravei-ref") {
+          const antes = r.gravado_em; r.gravado_em = r.gravado_em ? null : new Date().toISOString(); r.temExtra = true; r.copy = $("#refCopy").value; const pm = prodModelado(); if (pm) r.produto = pm;
+          try { await API.salvarReferencia(r); } catch (er) { r.gravado_em = antes; toast(traduz(er), true); return; }
+          toast(r.gravado_em ? "Marcada como gravada." : "Voltou pra lista A gravar."); S.rascunhoCopy = null; irPara("criar", true);
+        }
         else if (a === "agenda-ref") {
-          const f = S.refForm, produto = f.modo === "meu" ? f.produto : f.modo === "outro" ? f.outro : (f.mesmo || "");
-          const nome = (produto || tituloDa(r)).slice(0, 300); r.copy = $("#refCopy").value; await API.salvarReferencia(r);
-          await API.novosVideos([{ data: hojeISO(), hora: null, produto: nome, status: "rascunho" }]); S.videosHoje = await API.videos(hojeISO(), hojeISO()); toast("Mandado pra agenda de hoje.");
+          const produto = prodModelado(), dia = ($("#refDia") && $("#refDia").value) || hojeISO();
+          const nome = (produto || tituloDa(r)).slice(0, 300); r.copy = $("#refCopy").value; if (produto) r.produto = produto; await API.salvarReferencia(r);
+          await API.novosVideos([{ data: dia, hora: null, produto: nome, status: "rascunho" }]); if (dia === hojeISO()) S.videosHoje = await API.videos(hojeISO(), hojeISO());
+          toast(dia === hojeISO() ? "Mandado pra agenda de hoje." : `Mandado pra agenda de ${dataBR(dia)}.`);
         } else if (a === "apagar-ref") { await API.apagarReferencia(r.id); S.refs = S.refs.filter((x) => x.id !== r.id); S.refSel = null; toast("Referência apagada."); irPara("criar"); }
       }
       else if (a === "cat") { S.filtroCat = t.dataset.cat; irPara("produtos"); }
