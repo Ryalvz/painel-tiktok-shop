@@ -732,6 +732,8 @@
   const avNaoLidos = () => (S.notifs || []).filter(avNaoLido);
   // com vários perfis do TikTok, cada visão (perfil ou "Todos") tem os seus avisos de situação
   const escopoAv = () => (temContas() ? `@${S.conta === "*" ? "todos" : S.conta || "principal"}|` : "");
+  // o banco devolve o jsonb com as chaves em outra ordem: compara sem depender da ordem
+  const mesmosDados = (a, b) => { const k = (o) => JSON.stringify(Object.keys(o || {}).sort().map((x) => [x, (o || {})[x]])); return k(a) === k(b); };
   const prefDe = (chave) => { const i = chave.lastIndexOf("#"); return i > 0 ? chave.slice(0, i) : chave; };
   const quandoAv = (iso) => {
     const d = new Date(iso), seg = (Date.now() - d) / 1000;
@@ -801,7 +803,7 @@
       await carregarRecentes(true);
       const vidsOk = !!S.vidsRecEm;   // sem a lista de vídeos não dá para saber: não cria nem resolve avisos de vídeo
       let lista = await API.notificacoes();
-      const h = hojeISO(), esc = escopoAv(), agora = new Date().toISOString(), hr = new Date().getHours(), vistos = new Set(comVistos());
+      const h = hojeISO(), esc = escopoAv(), agora = new Date().toISOString(), hr = new Date().getHours(), vistos = new Set(comVistos()), chImp = "painel-com-importado:" + S.user.id, importar1 = !localStorage.getItem(chImp);
       const atuais = avisosAtuais(vidsOk), prefsAtuais = new Set(atuais.map((a) => esc + a.pref));
       const ultimoDe = new Map(); lista.forEach((n) => { const pf = prefDe(n.chave); if (!ultimoDe.has(pf)) ultimoDe.set(pf, n); });   // lista vem do mais novo para o mais velho
       const novos = [], patches = [];
@@ -809,7 +811,7 @@
         const pf = esc + a.pref, ex = ultimoDe.get(pf), base = { categoria: a.categoria, prioridade: a.prioridade, titulo: a.titulo.slice(0, 200), texto: a.texto.slice(0, 800), tela: a.tela, dados: { ...a.dados, sit: true } };
         if (ex && !ex.resolvida_em) {
           const p = {};
-          if (ex.titulo !== base.titulo || ex.texto !== base.texto || ex.prioridade !== base.prioridade || JSON.stringify(ex.dados || {}) !== JSON.stringify(base.dados)) Object.assign(p, base);
+          if (ex.titulo !== base.titulo || ex.texto !== base.texto || ex.prioridade !== base.prioridade || !mesmosDados(ex.dados, base.dados)) Object.assign(p, base);
           if (ex.lida_em && ((base.prioridade > (ex.prioridade || 0)) || ((a.dados.n || 0) > ((ex.dados || {}).n || 0)))) p.lida_em = null;   // piorou ou aumentou: volta a aparecer
           if (Object.keys(p).length) patches.push([ex.id, p]);
         } else if (ex && ex.resolvida_em && ex.chave === `${pf}#${h}`) patches.push([ex.id, { ...base, resolvida_em: null, lida_em: null }]);   // voltou no mesmo dia
@@ -823,12 +825,14 @@
         if (!n.resolvida_em && (n.dados || {}).sit && !(n.dados || {}).evento && pf.startsWith(esc) && (esc || !pf.startsWith("@")) && !prefsAtuais.has(pf) && ultimoDe.get(pf) === n && (vidsOk || !PREF_VIDS.test(pf.slice(esc.length)))) {
           if (pf.startsWith(esc + "extrato:") && hr >= 12 && pf === esc + `extrato:${h}`) return;   // extrato do dia não enviado: continua valendo à tarde
           patches.push([n.id, { resolvida_em: agora }]); }
-        else if (n.categoria === "comissao" && !n.lida_em && vistos.has((n.dados || {}).assinatura)) patches.push([n.id, { lida_em: agora }]); });
+        else if (importar1 && n.categoria === "comissao" && !n.lida_em && vistos.has((n.dados || {}).assinatura)) patches.push([n.id, { lida_em: agora }]); });   // "Já vi" antigo deste aparelho: importa uma vez só
       if (novos.length) await API.novasNotificacoes(novos);
       const grupos = new Map(); patches.forEach(([id, p]) => { const k = JSON.stringify(p); if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(id); });
-      for (const [k, ids] of grupos) await API.mudarNotificacoes(ids, JSON.parse(k));
-      if (novos.length || patches.length) lista = await API.notificacoes();
+      await Promise.all([...grupos].map(([k, ids]) => API.mudarNotificacoes(ids, JSON.parse(k))));
+      if (novos.length) lista = await API.notificacoes();   // os novos precisam do id do banco
+      else patches.forEach(([id, p]) => { const n = lista.find((x) => x.id === id); if (n) Object.assign(n, p); });
       S.notifs = lista; S.semTabelaAv = false; S.syncEm = Date.now();
+      if (importar1) try { localStorage.setItem(chImp, "1"); } catch (_) {}
       avisosNoLembrete(resumoAvisos(calcAvisos()));   // o lembrete da manhã de antes continua igual até a Fase 3
       marcar("painel:avisos");
     } catch (e) {
@@ -844,8 +848,10 @@
     ids = ids.filter((id) => id > 0); if (!ids.length) return;
     await API.mudarNotificacoes(ids, p);
     (S.notifs || []).forEach((n) => { if (ids.includes(n.id)) Object.assign(n, p); });
-    if (p.lida_em) { const v = new Set(comVistos()), ant = v.size; (S.notifs || []).forEach((n) => { if (ids.includes(n.id) && n.categoria === "comissao" && (n.dados || {}).assinatura) v.add(n.dados.assinatura); });
-      if (v.size !== ant) try { localStorage.setItem("painel-com-visto", JSON.stringify([...v].slice(-300))); } catch (_) {} }
+    if ("lida_em" in p) {   // o "Já vi" deste aparelho acompanha: lido entra, não lido sai (senão a próxima conferência marcaria de novo)
+      const v = new Set(comVistos()), ant = JSON.stringify([...v]);
+      (S.notifs || []).forEach((n) => { const as = (n.dados || {}).assinatura; if (ids.includes(n.id) && n.categoria === "comissao" && as) { if (p.lida_em) v.add(as); else v.delete(as); } });
+      if (JSON.stringify([...v]) !== ant) try { localStorage.setItem("painel-com-visto", JSON.stringify([...v].slice(-300))); } catch (_) {} }
     atualizarAvisosUI();
   }
 
@@ -871,6 +877,7 @@
   const ordemAv = (a, b) => (!!a.lida_em - !!b.lida_em) || (b.prioridade - a.prioridade) || (ORDEM_CAT.indexOf(a.categoria) - ORDEM_CAT.indexOf(b.categoria)) || (b.criado_em > a.criado_em ? 1 : b.criado_em < a.criado_em ? -1 : 0);
   function contagemCats(l) { const c = {}; l.forEach((n) => { c[n.categoria] = (c[n.categoria] || 0) + 1; }); return c; }
   function faixaAvisos() {
+    if (S.notifs == null && $("#seloAtualizando.ruim")) return `<div class="card faixa-avisos vazia" id="faixaAvisos"><span class="fa-tit">${SINO_SVG}Avisos</span><span class="fa-top">Os avisos aparecem quando os dados forem atualizados.</span></div>`;
     if (S.notifs == null) return `<div class="card faixa-avisos" id="faixaAvisos" aria-busy="true"><div class="esq esq-linha" style="width:55%;margin:0"></div></div>`;
     if (S.semTabelaAv) return `<div class="card faixa-avisos" id="faixaAvisos"><span class="fa-tit">${SINO_SVG}Avisos</span><span class="fa-top">Falta criar a tabela de avisos no Supabase (arquivo notificacoes.sql).</span></div>`;
     const nl = avNaoLidos(), c = contagemCats(nl);
@@ -2515,7 +2522,7 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
         if (!n.lida_em) await mudarAvisos([id], { lida_em: new Date().toISOString() });
         if (n.tela && DESENHOS[n.tela]) irPara(n.tela);
       } else if (a === "aviso-lida") { const n = (S.notifs || []).find((x) => x.id === id); if (n) await mudarAvisos([id], { lida_em: n.lida_em ? null : new Date().toISOString() });
-      } else if (a === "aviso-arquivar") { const n = (S.notifs || []).find((x) => x.id === id); if (n) await mudarAvisos([id], n.arquivada_em ? { arquivada_em: null } : { arquivada_em: new Date().toISOString(), lida_em: n.lida_em || new Date().toISOString() });
+      } else if (a === "aviso-arquivar") { const n = (S.notifs || []).find((x) => x.id === id); if (n) await mudarAvisos([id], { arquivada_em: n.arquivada_em ? null : new Date().toISOString() });   // arquivar não mexe no lido: desarquivar volta como estava
       } else if (a === "aviso-todas-lidas") { await mudarAvisos(avNaoLidos().map((n) => n.id), { lida_em: new Date().toISOString() });
       } else if (a === "aviso-aba") { S.avAba = t.dataset.v; telaAvisos($("#conteudo"));
       } else if (a === "aviso-filtro") { S.avCat = t.dataset.cat; telaAvisos($("#conteudo"));
@@ -2701,6 +2708,7 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
     if (!el) { el = document.createElement("div"); el.id = "seloAtualizando"; el.className = "selo-atualizando"; el.setAttribute("role", "status"); $("#conteudo").before(el); }   // faixa acima da tela: não cobre nada e não some nos redesenhos
     const d = new Date(em), quando = `${pad(d.getDate())}/${pad(d.getMonth() + 1)} às ${pad(d.getHours())}:${pad(d.getMinutes())}`;
     el.classList.toggle("ruim", !!erro);
+    const fx = $("#faixaAvisos"); if (fx) fx.outerHTML = faixaAvisos();   // a faixa de avisos não fica "carregando" para sempre
     el.innerHTML = erro ? `<span><b>Não consegui atualizar.</b> Estes são os números de ${quando}, não os de agora. ${esc(erro)}</span><button class="link" type="button" onclick="location.reload()">Tentar de novo</button>`
       : `<span class="giro" aria-hidden="true"></span>Atualizando... mostrando os números de ${quando}`;
   }
