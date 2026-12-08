@@ -132,10 +132,13 @@ create table if not exists public.videos (
   hora       time,
   produto    text not null check (char_length(produto) between 1 and 300),
   bloco      text check (bloco in ('principal', 'com_vendas', 'teste')),
-  status     text not null default 'rascunho' check (status in ('rascunho', 'agendado', 'postado')),
+  status     text not null default 'rascunho' check (status in ('rascunho', 'editado', 'agendado', 'postado')),
   criado_em  timestamptz not null default now()
 );
 create index if not exists videos_user_data on public.videos (user_id, data);
+-- 'editado' = o Claude editou e o vídeo ainda não foi agendado (o painel conta o estoque de vídeos por produto)
+alter table public.videos drop constraint if exists videos_status_check;
+alter table public.videos add constraint videos_status_check check (status in ('rascunho', 'editado', 'agendado', 'postado')) not valid;
 
 -- 6. AMOSTRAS: produtos recebidos pra testar
 create table if not exists public.amostras (
@@ -149,6 +152,8 @@ create table if not exists public.amostras (
   obs           text check (char_length(obs) <= 500),
   criado_em     timestamptz not null default now()
 );
+-- Quantos vídeos postar da amostra antes de decidir (bateu e não vendeu: o painel avisa pra parar)
+alter table public.amostras add column if not exists meta_videos integer check (meta_videos between 1 and 100);
 
 -- 7. REFERÊNCIAS: vídeos que deram certo, para modelar a copy (aba Criar)
 create table if not exists public.referencias (

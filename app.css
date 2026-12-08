@@ -809,5 +809,9 @@ tr.linha-clica { cursor: pointer; } tr.linha-clica:hover td { background: var(--
 
 /* Aba Criar: grupos por produto modelado */
 
+/* Amostras: custo e vídeos pra testar editáveis na tabela */
+.inp.inp-tab { width: 92px; padding: 6px 8px; text-align: right; display: inline-block; }
+.avisos-card .lista-foco small { white-space: normal; }
+
 /* Site do aluno: sem "Criar conta" */
 .abas-entrada, #formCriar { display: none !important; }

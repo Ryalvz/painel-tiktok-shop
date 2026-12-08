@@ -394,7 +394,7 @@
         for (let x = 0; x < q; x++) {
           const lojaEx = ["Casa Prática Store", "Foto & Luz Oficial", "Som Total Shop", "Casa Prática Store", "Organiza Já", "Bella Pele Cosméticos"][k % 6];
           const st = r() < (lojaEx === "Som Total Shop" ? .28 : .05) ? "Inelegível" : idade > 18 ? "Liquidado" : r() < .1 ? "AwaitingPayment" : "Pendente";
-          const itens = r() < .12 ? 2 : 1, gmv = Math.round(preco * itens * 100) / 100, ce = Math.round(gmv * com * 100) / 100;
+          const itens = r() < .12 ? 2 : 1, gmv = Math.round(preco * itens * 100) / 100, ce = Math.round(gmv * (k === 0 && idade < 4 ? .1 : com) * 100) / 100;   // exemplo: a loja do 1º produto baixou a comissão
           const cs = conteudos[k];
           B.pedidos.push({ pedido_id: String(5800000000000000000n + BigInt(++n * 7919)), sku_id: String(1729000000 + k), produto_id: String(1730000000000 + k * 11), produto: nome, loja: lojaEx, conta: k % 3 === 2 ? "c2" : "", itens, reembolsados: 0, status: st,
             tipo_conteudo: r() < .9 ? "Vídeo" : "Vitrine", conteudo_id: cs[Math.floor(r() * cs.length)], gmv, comissao_est: ce, comissao_real: st === "Liquidado" ? ce : null,
@@ -406,7 +406,14 @@
     if (/vazio/.test(location.search)) { B.pedidos = []; B.amostras = []; B.semVendas = true; } // exemplo de quem ainda não vende
     B.importacoes.push({ id: B.id++, arquivo: "affiliate_orders_exemplo.xlsx", periodo_ini: iniDados, periodo_fim: fimDados, linhas: B.pedidos.length, novas: B.pedidos.length, atualizadas: 0, importado_em: new Date().toISOString() });
     B.amostras.push({ id: B.id++, produto: "Mini projetor portátil 4K", recebida_em: somaDias(hoje, -4), prazo_postar: somaDias(hoje, 3), custo: 0, decisao: "testando", obs: "" },
-      { id: B.id++, produto: "Kit pincéis de maquiagem 12 peças", recebida_em: somaDias(hoje, -9), prazo_postar: somaDias(hoje, -1), custo: 0, decisao: "testando", obs: "" });
+      { id: B.id++, produto: "Kit pincéis de maquiagem 12 peças", recebida_em: somaDias(hoje, -9), prazo_postar: somaDias(hoje, -1), custo: 0, decisao: "testando", obs: "", meta_videos: 3 });
+    // exemplo de vídeos: postados nos últimos dias, agendados e prontos (editados, falta agendar)
+    if (!B.semVendas) {
+      [["Mini processador elétrico USB recarregável", 2], ["Ring light 26cm com tripé de chão", 1], ["Kit pincéis de maquiagem 12 peças", 1]].forEach(([p, porDia], k) => { for (let d = 1; d <= 6; d++) for (let j = 0; j < porDia; j++) B.videos.push({ id: B.id++, data: somaDias(hoje, -d), hora: `${pad(10 + j * 4 + k)}:00:00`, produto: p, bloco: k === 2 ? "teste" : "principal", status: "postado" }); });
+      B.videos.push({ id: B.id++, data: somaDias(hoje, 1), hora: "12:00:00", produto: "Mini processador elétrico USB recarregável", bloco: "principal", status: "agendado" },
+        { id: B.id++, data: hoje, hora: null, produto: "Ring Light 26cm", bloco: null, status: "editado" }, { id: B.id++, data: hoje, hora: null, produto: "Ring Light 26cm", bloco: null, status: "editado" },
+        { id: B.id++, data: somaDias(hoje, 1), hora: "15:00:00", produto: "Ring light 26cm com tripé de chão", bloco: "principal", status: "agendado" }, { id: B.id++, data: somaDias(hoje, 2), hora: "15:00:00", produto: "Ring light 26cm com tripé de chão", bloco: "principal", status: "agendado" });
+    }
     const clone = (x) => JSON.parse(JSON.stringify(x));
     return {
       async sessao() { return B.perfil ? { id: "demo", email: B.perfil.email } : null; },
@@ -451,7 +458,7 @@
   const comConta = (x) => (contaAtiva() ? { ...x, conta: contaAtiva() } : x);
   const nomeConta = (id) => (id ? ((contas().find((c) => c.id === id) || {}).nome || id) : ((S.perfil && (S.perfil.tiktok || "").trim()) || "Perfil principal"));
   const API = { ...API0,
-    videos: async (i, f) => daConta(await API0.videos(i, f)),
+    videos: async (i, f) => daConta(await API0.videos(i, f)).filter((v) => v.status !== "editado"),   // "editado" = pronto e ainda não agendado: conta no estoque, não na agenda
     novosVideos: async (l) => API0.novosVideos(l.map(comConta)),
     amostras: async () => daConta(await API0.amostras()),
     novaAmostra: async (a) => API0.novaAmostra(comConta(a))
@@ -527,6 +534,100 @@
     return t;
   }
   const entre = (ini, fim, f = () => true) => S.pedidos.filter((p) => p.dia >= ini && p.dia <= fim && f(p));
+
+  /* ---------- AVISOS: estoque de vídeos por produto, comissão que mudou e amostra que bateu a meta de teste ---------- */
+  const normNome = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+  // "Garrafa Termica" (nome do arquivo) casa com "Garrafa térmica 1L com display": as palavras do nome mais curto estão no mais longo
+  function mesmoProduto(a, b) {
+    const A = normNome(a), Bn = normNome(b); if (!A || !Bn) return false; if (A === Bn) return true;
+    const [curto, longo] = A.length <= Bn.length ? [A, Bn] : [Bn, A], pal = curto.split(" ").filter((w) => w.length >= 3), lw = longo.split(" ");
+    return pal.length > 0 && pal.every((w) => lw.some((x) => x === w || (w.length >= 4 && x.startsWith(w))));
+  }
+  // Vídeos de 90 dias atrás a 30 à frente, com os "editado" (prontos): base do estoque e das amostras
+  async function carregarRecentes() {
+    const h = hojeISO();
+    try { S.vidsRec = daConta(await API0.videos(somaDias(h, -90), somaDias(h, 30))); } catch (_) { S.vidsRec = S.vidsRec || []; }
+  }
+  // Por produto: prontos (editados), agendados que ainda vão ao ar e postados nos últimos 14 dias, e quantos dias isso dura
+  function estoqueVideos() {
+    const h = hojeISO(), ini = somaDias(h, -13), grupos = [];
+    const achar = (nome) => { let g = grupos.find((x) => mesmoProduto(x.nome, nome)); if (!g) { g = { nome, prontos: 0, agendados: 0, postados: 0, primeiro: "", idsProntos: [] }; grupos.push(g); } return g; };
+    const l = S.vidsRec || [];
+    // primeiro os nomes da vitrine (agendados e postados), depois os prontos (nome do arquivo)
+    l.filter((v) => v.status !== "editado").forEach((v) => {
+      const st = stEf(v);
+      if (st === "postado" && v.data >= ini && v.data <= h) { const g = achar(v.produto); g.postados++; if (!g.primeiro || v.data < g.primeiro) g.primeiro = v.data; }
+      else if (st === "agendado") achar(v.produto).agendados++;
+    });
+    l.filter((v) => v.status === "editado").forEach((v) => { const g = achar(v.produto); g.prontos++; g.idsProntos.push(v.id); });
+    return grupos.map((g) => {
+      const dias = g.primeiro ? Math.max(1, Math.round((new Date(h) - new Date(g.primeiro)) / 864e5) + 1) : 0, ritmo = dias ? g.postados / dias : 0, tem = g.prontos + g.agendados;
+      const dura = ritmo ? tem / ritmo : Infinity;
+      const texto = !ritmo ? "" : !tem ? "acabaram os vídeos prontos e agendados" : dura < 1 ? `só ${plural(tem, "vídeo", "vídeos")}: acaba hoje` : dura < 2 ? `só ${plural(tem, "vídeo", "vídeos")}: acaba amanhã` : `dá para uns ${Math.floor(dura)} dias`;
+      return { ...g, ritmo, dura, alerta: ritmo > 0 && dura < 2, texto };
+    }).sort((a, b) => a.dura - b.dura || b.postados - a.postados);
+  }
+  // Comissão (% sobre as vendas) dos últimos 5 dias de pedidos contra os 30 dias antes disso, por produto
+  function mudancasComissao() {
+    if (!S.ultimo) return [];
+    const fim = S.ultimo, iniRec = somaDias(fim, -4), iniAnt = somaDias(fim, -34), m = new Map();
+    entre(iniAnt, fim, (p) => valido(p) && p.g > 0).forEach((p) => {
+      const x = m.get(p.chave) || { chave: p.chave, nome: p.nome, a: { g: 0, c: 0, n: 0 }, b: { g: 0, c: 0, n: 0 } }, k = p.dia >= iniRec ? x.a : x.b;
+      k.g += p.g; k.c += p.c; k.n++; m.set(p.chave, x);
+    });
+    return [...m.values()].filter((x) => x.a.n >= 2 && x.b.n >= 3).map((x) => ({ chave: x.chave, nome: x.nome, antes: x.b.c / x.b.g * 100, agora: x.a.c / x.a.g * 100 }))
+      .filter((x) => Math.abs(x.agora - x.antes) >= 1 && Math.abs(x.agora - x.antes) >= x.antes * .1)
+      .sort((a, b) => Math.abs(b.agora - b.antes) - Math.abs(a.agora - a.antes));
+  }
+  const assinaturaCom = (x) => x.chave + "|" + Math.round(x.agora * 10);
+  function comVistos() { try { return JSON.parse(localStorage.getItem("painel-com-visto") || "[]"); } catch (_) { return []; } }
+  const comissaoNova = () => { const v = new Set(comVistos()); return mudancasComissao().filter((x) => !v.has(assinaturaCom(x))); };
+  // Amostra: vídeos postados desde que chegou e pedidos válidos dela
+  function testeAmostra(a) {
+    const desde = a.recebida_em || "0000-01-01", n18 = String(a.produto || "").toLowerCase().slice(0, 18);
+    const post = (S.vidsRec || []).filter((v) => v.status !== "editado" && stEf(v) === "postado" && v.data >= desde && mesmoProduto(v.produto, a.produto)).length;
+    const ped = new Set(S.pedidos.filter((p) => valido(p) && p.dia >= desde && (mesmoProduto(p.nome, a.produto) || p.nome.toLowerCase().includes(n18))).map((p) => p.pedido_id)).size;
+    const meta = +a.meta_videos || 0;
+    return { post, ped, meta, bateu: meta > 0 && post >= meta };
+  }
+  function calcAvisos() {
+    // amostra pausada ou que bateu o teste sem vender: não pede mais vídeo dela
+    const testes = S.amostras.filter((a) => a.decisao === "testando").map((a) => ({ a, t: testeAmostra(a) })).filter((x) => x.t.bateu);
+    const parar = S.amostras.filter((a) => a.decisao === "pausar").map((a) => a.produto).concat(testes.filter((x) => !x.t.ped).map((x) => x.a.produto));
+    return { semVideo: estoqueVideos().filter((g) => g.alerta && !parar.some((p) => mesmoProduto(p, g.nome))), com: comissaoNova(), testes };
+  }
+  // Para o lembrete da manhã no celular: só quantidades, sem nome de produto nem valor
+  function resumoAvisos(av) {
+    const p = [], n = (k, um, varios) => `${k} ${k === 1 ? um : varios}`, pa = av.testes.filter((x) => !x.t.ped).length, co = av.testes.length - pa;
+    if (av.semVideo.length) p.push(n(av.semVideo.length, "produto ficando sem vídeo", "produtos ficando sem vídeo"));
+    if (av.com.length) p.push(`comissão mudou em ${n(av.com.length, "produto", "produtos")}`);
+    if (pa) p.push(n(pa, "amostra pra parar de testar", "amostras pra parar de testar"));
+    if (co) p.push(n(co, "teste de amostra concluído", "testes de amostra concluídos"));
+    return p.join(" · ").slice(0, 200);
+  }
+  // Guarda o resumo no lembrete deste celular (se estiver ligado); manda de novo só quando muda ou vira o dia
+  async function avisosNoLembrete(texto) {
+    if (DEMO || !pushPossivel() || !lerLembrete() || Notification.permission !== "granted") return;
+    const chave = hojeISO() + "|" + texto;
+    try {
+      if (localStorage.getItem("painel-avisos-push") === chave) return;
+      const reg = await navigator.serviceWorker.getRegistration(), sub = reg && (await reg.pushManager.getSubscription()); if (!sub) return;
+      await chamarLembrete("avisos", { endpoint: sub.endpoint, texto });
+      localStorage.setItem("painel-avisos-push", chave);
+    } catch (_) {}
+  }
+  function cardAvisos() {
+    const itens = [], av = calcAvisos();
+    avisosNoLembrete(resumoAvisos(av));
+    av.semVideo.slice(0, 6).forEach((g) => itens.push(`<li><span class="nome" title="${esc(g.nome)}">${esc(g.nome)}</span><span class="selo alerta">Ficando sem vídeo</span><small>${g.texto}. Você posta em média ${num(Math.round(g.ritmo * 10) / 10)} por dia: edite ou grave mais.</small></li>`));
+    const com = av.com;
+    com.slice(0, 6).forEach((x) => { const caiu = x.agora < x.antes; itens.push(`<li><span class="nome" title="${esc(x.nome)}">${esc(x.nome)}</span><span class="selo ${caiu ? "desce" : "sobe"}">Comissão ${caiu ? "caiu" : "subiu"}</span><small>${pct(x.antes)} → ${pct(x.agora)} nos pedidos dos últimos 5 dias.${caiu ? " Confira na Central de afiliados se a loja mudou a comissão." : ""}</small></li>`); });
+    av.testes.forEach(({ a, t }) => {
+      itens.push(t.ped ? `<li><span class="nome" title="${esc(a.produto)}">${esc(a.produto)}</span><span class="selo sobe">Teste concluído</span><small>Postou ${plural(t.post, "vídeo", "vídeos")} (o teste era de ${t.meta}) e vendeu ${plural(t.ped, "pedido", "pedidos")}. Decida em Amostras: escalar ou monitorar.</small></li>`
+        : `<li><span class="nome" title="${esc(a.produto)}">${esc(a.produto)}</span><span class="selo desce">Pare de testar</span><small>Postou ${plural(t.post, "vídeo", "vídeos")} (o teste era de ${t.meta}) e não vendeu nada. Mude para Pausar em Amostras.</small></li>`); });
+    if (!itens.length) return "";
+    return `<div class="card avisos-card"><div class="card-topo"><h2>Avisos</h2><span class="sub">estoque de vídeos, comissão e testes</span><span class="espaco"></span>${com.length ? '<button class="link" type="button" data-acao="com-visto">Já vi as comissões</button>' : ""}</div><ul class="lista-foco">${itens.join("")}</ul></div>`;
+  }
 
   // Mês escolhido contra o mesmo pedaço do mês anterior (dia 1 a N contra dia 1 a N)
   function periodo(mes) {
@@ -821,7 +922,7 @@
     const h = lerLembrete(), ligado = h && Notification.permission === "granted";
     const horas = [6, 7, 8, 9, 10, 11].map((x) => `<option value="${x}"${(h || 8) === x ? " selected" : ""}>${x}h</option>`).join("");
     return `<div class="lembrete-push"><p class="lbl">Lembrete de manhã</p>
-      ${ligado ? `<p class="ok-msg">Ligado: todo dia às ${h}h chega "Hora de subir o extrato", mesmo com o app fechado.</p>
+      ${ligado ? `<p class="ok-msg">Ligado: todo dia às ${h}h chega "Hora de subir o extrato", mesmo com o app fechado. Se tiver aviso (produto ficando sem vídeo, comissão que mudou, amostra pra parar de testar), ele vem junto.</p>
         <div class="controles" style="margin-top:10px"><button class="btn sec pequeno" type="button" data-acao="lembrete-testar">Mandar um teste</button><button class="link" type="button" data-acao="lembrete-desligar">Desligar</button></div>`
       : `<p class="frase" style="margin-top:0">Toda manhã chega uma notificação no celular lembrando de subir o extrato, mesmo com o app fechado.</p>
         <div class="controles"><label class="lbl" for="lembreteHora" style="margin:0">Hora</label><select class="inp" id="lembreteHora" style="width:auto">${horas}</select><button class="btn pequeno" type="button" data-acao="lembrete-ligar">Ativar lembrete</button></div>`}</div>`;
@@ -908,10 +1009,11 @@
 
   /* ---------- HOJE: mesmos dados, composição própria em cada modelo ---------- */
   async function telaHoje(el) {
+    await carregarRecentes();
     const hoje = hojeISO(), d = new Date(), nome = (S.perfil.apelido || "").trim() || (S.perfil.nome || "").split(" ")[0];
     const saud = d.getHours() < 12 ? "Bom dia" : d.getHours() < 18 ? "Boa tarde" : "Boa noite";
     const cab = `<div class="cabeca"><div><h1>${saud}${nome ? ", <em>" + esc(nome) + "</em>" : ""}.</h1><p>${SEMANA[d.getDay()]}, ${d.getDate()} de ${MESES[d.getMonth()]}. ${S.ultimo ? `Pedidos lidos até ${dataBR(S.ultimo)}.` : ""}${temContas() ? ` <span class="selo novo">${verTodos() ? "Todos os perfis" : esc(nomeConta(S.conta))}</span>` : ""}</p></div></div>`;
-    if (!S.pedidos.length) { telaComecando(el, cab); return; }
+    if (!S.pedidos.length) { telaComecando(el, cab + cardAvisos()); return; }
     const ref = S.ultimo, antes = somaDias(ref, -1);
     const tRef = somar(entre(ref, ref)), tAntes = somar(entre(antes, antes));
     const per = periodo(ref.slice(0, 7)), tMes = somar(entre(per.ini, per.fim)), tAnt = somar(entre(per.iniAnt, per.fimAnt));
@@ -971,7 +1073,7 @@
       glass: [KPIS, `<div class="grade g21">${GRAF}${CAT}</div>`, FOCO, `<div class="grade g2">${META}${CANAL}</div>`, PLANO, ESTRAT],
       neon: [KPIS, `<div class="grade g21">${GRAF}${CAT}</div>`, `<div class="grade g12 meta-neon">${META}${CANAL}</div>`, FOCO, PLANO, ESTRAT]
     };
-    el.innerHTML = `<div class="hoje hoje-${mod}">` + cab + (lembreteManha() || avisoImport()) + cartaoInstalar() + (COMPOSICAO[mod] || COMPOSICAO.minimal).join("") + "</div>";
+    el.innerHTML = `<div class="hoje hoje-${mod}">` + cab + (lembreteManha() || avisoImport()) + cartaoInstalar() + cardAvisos() + (COMPOSICAO[mod] || COMPOSICAO.minimal).join("") + "</div>";
     const evr = $("#estratVer"); if (evr) evr.addEventListener("change", () => { S.estratVer = +evr.value || 0; irPara("hoje", true); });
   }
   // Vídeos de hoje: conta só os postados; agendado aparece à parte (na barra, mais claro)
@@ -1281,7 +1383,12 @@
     const b = d.querySelector("[data-fechar]"); if (b) b.focus();
   }
   async function telaVideos(el) {
-    S.videosDia = await API.videos(S.diaVideos, S.diaVideos);
+    S.videosDia = await API.videos(S.diaVideos, S.diaVideos); await carregarRecentes();
+    const est = estoqueVideos().filter((g) => g.prontos || g.agendados || g.postados);
+    const cardEst = `<div class="card"><div class="card-topo"><h2>Vídeos prontos por produto</h2><span class="sub">o que você ainda tem para postar</span></div>
+      ${est.length ? `<div class="tabela-caixa"><table><thead><tr><th>Produto</th><th class="num">Prontos</th><th class="num">Agendados</th><th class="num">Postados em 14 dias</th><th>Dá para</th></tr></thead><tbody>${est.slice(0, 30).map((g) => `<tr><td><div class="td-nome">${esc(g.nome)}</div></td><td class="num">${g.prontos}${g.prontos ? ` <button class="link" type="button" data-acao="zerar-prontos" data-ids="${g.idsProntos.join(",")}" title="Tira os prontos deste produto da conta (ex.: você agendou sem o Claude)">zerar</button>` : ""}</td><td class="num">${g.agendados}</td><td class="num">${g.postados}</td><td>${g.ritmo ? `<span class="selo ${g.alerta ? "desce" : ""}">${g.texto}</span>` : '<span class="sub">sem postagem recente</span>'}</td></tr>`).join("")}</tbody></table></div>`
+        : '<p class="vazio">Ainda sem vídeos prontos ou agendados no painel.</p>'}
+      <p class="frase">Prontos = vídeos que o Claude editou e você ainda não agendou. Agendados = os que ainda vão ao ar. A conta usa quantos você postou por dia nos últimos 14 dias. Quando o Claude editar ou agendar, peça pra ele marcar aqui.</p></div>`;
     const nomes = [...new Set(analiseProdutos().lista.map((x) => x.nome))];
     const PER_V = { 7: "7 dias", 30: "30 dias", 90: "90 dias", tudo: "Todo o período" }, perV = PER_V[S.vidPer] ? S.vidPer : "30";
     const fim = S.ultimo || somaDias(hojeISO(), -1), ini = perV === "tudo" ? "0000-01-01" : somaDias(fim, -(+perV - 1)), m = new Map();
@@ -1303,6 +1410,7 @@
     S._sug = lista;
     el.innerHTML = `<div class="cabeca"><div><h1>Vídeos</h1><p>A sugestão do dia, a sua agenda e os vídeos que mais venderam.</p></div></div>
       ${cardSug}
+      ${cardEst}
       <div class="grade g2">
         <div class="card"><div class="card-topo"><h2>Agenda</h2><span class="sub">${v.length} de ${N} vídeos</span><span class="espaco"></span><input class="inp" type="date" id="diaVideos" value="${S.diaVideos}" style="width:auto"></div>
           ${v.length ? `<ul class="dia-videos">${v.map(linhaVideo).join("")}</ul>` : `<p class="vazio">Nada planejado para ${dataBR(S.diaVideos)}.${S.diaVideos === hojeISO() ? " Use \"Lançar no dia\" na tela Hoje." : ""}</p>`}
@@ -1329,6 +1437,7 @@
   /* ---------- AMOSTRAS ---------- */
   const DECISOES = { testando: "Testando", escalar: "Escalar", monitorar: "Monitorar", pausar: "Pausar" };
   async function telaAmostras(el) {
+    await carregarRecentes();
     const hoje = hojeISO(), l = S.amostras;
     const vendasDe = (nome) => { const n = nome.toLowerCase().slice(0, 18); return somar(S.pedidos.filter((p) => p.nome.toLowerCase().includes(n))).c; };
     el.innerHTML = `<div class="cabeca"><div><h1>Amostras</h1><p>Produtos que você recebeu pra testar e o que fazer com cada um. Dica: mande o print da amostra pro Claude e escreva "cadastra essa amostra no meu painel".</p></div></div>
@@ -1338,17 +1447,20 @@
           <div class="curto" style="flex-basis:150px"><label class="lbl" for="aReceb">Recebi em</label><input class="inp" id="aReceb" type="date" value="${hoje}"></div>
           <div class="curto" style="flex-basis:150px"><label class="lbl" for="aPrazo">Postar até</label><input class="inp" id="aPrazo" type="date" value="${somaDias(hoje, 7)}"></div>
           <div class="curto"><label class="lbl" for="aCusto">Custo (R$)</label><input class="inp" id="aCusto" type="number" min="0" step="0.01" value="0"></div>
+          <div class="curto"><label class="lbl" for="aMeta">Vídeos pra testar</label><input class="inp" id="aMeta" type="number" min="1" max="100" step="1" placeholder="ex.: 5"></div>
           <button class="btn pequeno" type="submit">Adicionar</button>
         </form></div>
-      <div class="card"><div class="tabela-caixa"><table><thead><tr><th>Produto</th><th>Recebi</th><th>Postar até</th><th class="num">Custo</th><th class="num">Comissão já gerada</th><th>Decisão</th><th></th></tr></thead><tbody>
-        ${l.map((a) => { const atras = a.decisao === "testando" && a.prazo_postar && a.prazo_postar < hoje; return `<tr><td><div class="td-nome">${esc(a.produto)}</div></td><td>${dataBR(a.recebida_em)}</td><td>${a.prazo_postar ? `<span class="selo ${atras ? "desce" : ""}">${dataBR(a.prazo_postar)}${atras ? " · atrasada" : ""}</span>` : ""}</td><td class="num">${real(a.custo)}</td><td class="num">${real(vendasDe(a.produto))}</td>
+      <div class="card"><div class="tabela-caixa"><table><thead><tr><th>Produto</th><th>Recebi</th><th>Postar até</th><th class="num">Custo (R$)</th><th class="num">Comissão já gerada</th><th class="num">Vídeos postados</th><th class="num">Vídeos pra testar</th><th>Decisão</th><th></th></tr></thead><tbody>
+        ${l.map((a) => { const atras = a.decisao === "testando" && a.prazo_postar && a.prazo_postar < hoje; return `<tr><td><div class="td-nome">${esc(a.produto)}</div></td><td>${dataBR(a.recebida_em)}</td><td>${a.prazo_postar ? `<span class="selo ${atras ? "desce" : ""}">${dataBR(a.prazo_postar)}${atras ? " · atrasada" : ""}</span>` : ""}</td><td class="num"><input class="inp inp-tab" type="number" min="0" step="0.01" value="${(+a.custo || 0).toFixed(2)}" data-acao="custo-amostra" data-id="${a.id}" aria-label="Custo de ${esc(a.produto)}"></td><td class="num">${real(vendasDe(a.produto))}</td>
+          <td class="num">${(() => { const t = testeAmostra(a); return `${t.post}${t.bateu && a.decisao === "testando" ? `<br><span class="selo ${t.ped ? "sobe" : "desce"}">${t.ped ? "teste concluído" : "pare de testar"}</span>` : ""}`; })()}</td>
+          <td class="num"><input class="inp inp-tab" type="number" min="1" max="100" step="1" value="${+a.meta_videos || ""}" placeholder="-" data-acao="meta-amostra" data-id="${a.id}" aria-label="Vídeos pra testar ${esc(a.produto)}"></td>
           <td><select class="inp" data-acao="decisao" data-id="${a.id}" aria-label="Decisão">${Object.entries(DECISOES).map(([k, n]) => `<option value="${k}"${a.decisao === k ? " selected" : ""}>${n}</option>`).join("")}</select></td>
-          <td><button class="x" type="button" data-acao="apagar-amostra" data-id="${a.id}" aria-label="Apagar">×</button></td></tr>`; }).join("") || '<tr><td colspan="7"><p class="vazio">Nenhuma amostra cadastrada.</p></td></tr>'}
+          <td><button class="x" type="button" data-acao="apagar-amostra" data-id="${a.id}" aria-label="Apagar">×</button></td></tr>`; }).join("") || '<tr><td colspan="9"><p class="vazio">Nenhuma amostra cadastrada.</p></td></tr>'}
       </tbody></table></div>
-      <p class="frase">As amostras em "Testando" entram nos testes do plano do dia, a de prazo mais perto primeiro. Comissão já gerada procura o nome do produto nos seus pedidos.</p></div>`;
+      <p class="frase">As amostras em "Testando" entram nos testes do plano do dia, a de prazo mais perto primeiro. Comissão já gerada procura o nome do produto nos seus pedidos. Custo e vídeos pra testar você muda direto na tabela. Bateu os vídeos pra testar sem venda? O painel avisa pra parar.</p></div>`;
     $("#formAmostra").addEventListener("submit", async (e) => {
       e.preventDefault(); const produto = $("#aProd").value.trim(); if (!produto) return;
-      const a = await API.novaAmostra({ produto: produto.slice(0, 300), recebida_em: $("#aReceb").value || null, prazo_postar: $("#aPrazo").value || null, custo: Number($("#aCusto").value) || 0, decisao: "testando" });
+      const a = await API.novaAmostra({ produto: produto.slice(0, 300), recebida_em: $("#aReceb").value || null, prazo_postar: $("#aPrazo").value || null, custo: Number($("#aCusto").value) || 0, decisao: "testando", ...(+$("#aMeta").value > 0 ? { meta_videos: Math.min(100, Math.round(+$("#aMeta").value)) } : {}) });
       S.amostras.unshift(a); montarMenu(); telaAmostras(el); toast("Amostra adicionada.");
     });
   }
@@ -1428,6 +1540,7 @@
       reprocessar(); S.mes = (S.ultimo || hojeISO()).slice(0, 7);
       const voltaram = await conferirEsgotados(true);
       toast(`${temContas() ? nomeConta(contaImp) + ": " : "Pronto: "}${plural(novas, "pedido novo", "pedidos novos")} e ${plural(lista.length - novas, "atualizado", "atualizados")}.${semData ? ` ${semData} linhas sem data ficaram de fora.` : ""}${voltaram ? " " + voltaram : ""}`);
+      const nCom = comissaoNova().length; if (nCom) setTimeout(() => toast(`A comissão mudou em ${plural(nCom, "produto", "produtos")}. Veja em Avisos, na tela Hoje.`), 3500);
       irPara("hoje");
     } catch (e) { console.error(e); diz(traduz(e)); toast(traduz(e), true); }
   }
@@ -2086,6 +2199,15 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
         irPara(S.tela);
       } else if (a === "apagar-video") {
         await API.apagarVideo(id); S.videosHoje = S.videosHoje.filter((x) => x.id !== id); irPara(S.tela);
+      } else if (a === "com-visto") {
+        const v = new Set(comVistos()); mudancasComissao().forEach((x) => v.add(assinaturaCom(x)));
+        try { localStorage.setItem("painel-com-visto", JSON.stringify([...v].slice(-300))); } catch (_) {}
+        irPara(S.tela, true);
+      } else if (a === "zerar-prontos") {
+        const ids = String(t.dataset.ids || "").split(",").map(Number).filter(Boolean);
+        if (!ids.length || !confirm(`Tirar ${plural(ids.length, "vídeo pronto", "vídeos prontos")} deste produto da conta? Os arquivos no seu computador não mudam.`)) return;
+        for (const i of ids) await API.apagarVideo(i);
+        toast("Prontos zerados."); irPara(S.tela, true);
       } else if (a === "apagar-amostra") {
         await API.apagarAmostra(id); S.amostras = S.amostras.filter((x) => x.id !== id); montarMenu(); irPara("amostras");
       }
@@ -2101,6 +2223,13 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
       } else if (t.dataset.acao === "decisao") {
         const id = Number(t.dataset.id); await API.mudarAmostra(id, { decisao: t.value });
         const am = S.amostras.find((x) => x.id === id); if (am) am.decisao = t.value; montarMenu(); toast("Decisão salva.");
+      } else if (t.dataset.acao === "custo-amostra") {
+        const id = Number(t.dataset.id), v = Math.max(0, Math.round((Number(String(t.value).replace(",", ".")) || 0) * 100) / 100);
+        await API.mudarAmostra(id, { custo: v }); const am = S.amostras.find((x) => x.id === id); if (am) am.custo = v; t.value = v.toFixed(2); toast("Custo salvo.");
+      } else if (t.dataset.acao === "meta-amostra") {
+        const id = Number(t.dataset.id), n = Math.round(Number(t.value)) || 0, v = n > 0 ? Math.min(100, n) : null;
+        await API.mudarAmostra(id, { meta_videos: v }); const am = S.amostras.find((x) => x.id === id); if (am) am.meta_videos = v;
+        toast(v ? `Salvo: ${plural(v, "vídeo", "vídeos")} pra testar.` : "Meta de teste apagada."); if (S.tela === "amostras") irPara("amostras", true);
       }
     } catch (er) { toast(traduz(er), true); }
   });
