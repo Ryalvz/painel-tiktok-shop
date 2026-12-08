@@ -2206,6 +2206,7 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
     const rePers = /^(PERSONAGEM\s*(?:\d{1,2}|[A-D](?![\wÀ-ú]))|P\d{1,2})\s*(?:\(([^)]{1,30})\)|(?:[,–—-]\s*|\s+(?=(?:pr[oa]|para|pras?|olhando|virad[oa]|falando)\s))([^:"“”()]{1,60}))?\s*:\s*(.*)$/i;
     const nomePers = (m) => { const n = m[1].replace(/^P(\d)/i, "Personagem $1").replace(/\s+/g, " ").replace(/^personagem\s*(\w+)/i, (_, x) => "Personagem " + x.toUpperCase()); const d = (m[2] || m[3] || "").trim(); return d ? `${n} (${d})` : n; };
     // "... / PERSONAGEM A: ..." na mesma linha: cada um fala separado
+    const reJunto = /(["”.!?…])\s+(?=(?:PERSONAGEM\s*(?:\d{1,2}|[A-D](?![\wÀ-ú]))|P\d{1,2})\s*(?:\([^)]{1,30}\)\s*)?:)/gi;
     const reTroca = /\s+\/\s+(?=(?:PERSONAGEM\s*(?:\d{1,2}|[A-D](?![\wÀ-ú]))|P\d{1,2})\s*[(,:–—-])/i;
     // (Personagem A, fone na mão) "fala" (B) "fala": marcas no meio do texto. A letra sozinha só vale se a copy nomear personagem.
     const reMarca = /(^|[\s"”“.!?])\(\s*(?:(personagem)\s*([A-D]|\d{1,2})|([A-D]))\s*(?:[,:–-]\s*([^)]{1,120}))?\)\s*:?\s*/gi;
@@ -2214,9 +2215,11 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
     const poeUma = (t, q) => { if (!t) return; atual.fala.push(t); atual.vozes.push({ q, t }); };
     const poeFala = (t) => {
       if (reTroca.test(t)) { t.split(reTroca).forEach(poeFala); return; }
+      // PERSONAGEM A: "..." PERSONAGEM B: "..." na mesma linha (depois de aspas ou ponto)
+      const junto = t.replace(reJunto, "$1\u0001"); if (junto !== t) { junto.split("\u0001").forEach(poeFala); return; }
       let m; if ((m = t.match(rePers))) { quem = nomePers(m); t = m[4]; }
       if (!t) return;
-      if (!temPers) { poeUma(t, quem); return; }
+      if (!temPers) { poeUma(quem ? solta(t) : t, quem); return; }
       let fim = 0, achou = false;
       const fecha = (ate) => { const v = solta(t.slice(fim, ate)); if (/[\wÀ-ú]/.test(v)) poeUma(v, quem); };
       for (const x of t.matchAll(reMarca)) {
