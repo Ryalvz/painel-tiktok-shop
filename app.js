@@ -296,6 +296,7 @@
       async recuperar(email) { ok(await sb.auth.resetPasswordForEmail(email, { redirectTo: voltar() })); },
       async novaSenha(senha) { ok(await sb.auth.updateUser({ password: senha })); },
       async sair() { await sb.auth.signOut(); uid = null; },
+      async token() { const s = (await sb.auth.getSession()).data.session; return s ? s.access_token : null; },
       async perfil() { return ok(await sb.from("perfis").select("*").eq("user_id", uid).maybeSingle()); },
       async salvarPerfil(p) { ok(await sb.from("perfis").upsert({ ...p, user_id: uid }, { onConflict: "user_id" })); },
       // Todo o histórico, de 1000 em 1000 (limite do Supabase), com as páginas pedidas AO MESMO TEMPO:
@@ -442,7 +443,7 @@
       aoMudar() {},
       async entrar(email) { B.perfil = B.perfil || { user_id: "demo", email: email || "voce@exemplo.com", nome: "Aluno de exemplo", whatsapp: "27912345678", tiktok: "@seuuser", aceite_avisos: true, meta_videos: 15, meta_gmv: 100000, estilo: lerAparencia().estilo || "minimal", cor: lerAparencia().cor || "cafe", cor_custom: lerAparencia().custom || null }; return { id: "demo", email: B.perfil.email }; },
       async cadastrar(c) { B.perfil = { user_id: "demo", email: c.email, nome: c.nome, whatsapp: c.whatsapp, tiktok: c.tiktok, aceite_avisos: c.aceite, meta_videos: 15, meta_gmv: null, estilo: "classico", cor: "cafe" }; return { id: "demo", email: c.email }; },
-      async recuperar() {}, async novaSenha() {}, async sair() { B.perfil = null; },
+      async recuperar() {}, async novaSenha() {}, async sair() { B.perfil = null; }, async token() { return null; },
       async perfil() { return clone(B.perfil); },
       async salvarPerfil(p) { Object.assign(B.perfil, p); },
       async pedidos() { return clone(B.pedidos); },
@@ -828,6 +829,7 @@
           patches.push([n.id, { resolvida_em: agora }]); }
         else if (importar1 && n.categoria === "comissao" && !n.lida_em && vistos.has((n.dados || {}).assinatura)) patches.push([n.id, { lida_em: agora }]); });   // "Já vi" antigo deste aparelho: importa uma vez só
       if (novos.length) await API.novasNotificacoes(novos);
+      if (fila.length || novos.some((x) => x.prioridade === 2) || patches.some(([, p]) => p.prioridade === 2)) avisarServidor();   // urgente novo: confere o envio agora
       const grupos = new Map(); patches.forEach(([id, p]) => { const k = JSON.stringify(p); if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(id); });
       await Promise.all([...grupos].map(([k, ids]) => API.mudarNotificacoes(ids, JSON.parse(k))));
       if (novos.length) lista = await API.notificacoes();   // os novos precisam do id do banco
@@ -858,7 +860,7 @@
 
   /* ---------- Sino, caixa flutuante, faixa da tela Hoje e menu ---------- */
   function atualizarAvisosUI() {
-    const n = avNaoLidos().length, txt = n > 99 ? "99+" : String(n);
+    const n = avNaoLidos().filter(noSino).length, txt = n > 99 ? "99+" : String(n);
     $$("[data-sino] .contador").forEach((c) => { c.hidden = !n; c.textContent = txt; });
     $$("[data-sino]").forEach((b) => b.setAttribute("aria-label", n ? `Avisos: ${n} não ${n === 1 ? "lido" : "lidos"}` : "Avisos"));
     const bm = $('#menuItens [data-tela="avisos"] .bolinha'); if (bm) { bm.hidden = !n; bm.textContent = txt; }
@@ -881,7 +883,7 @@
     if (S.notifs == null && $("#seloAtualizando.ruim")) return `<div class="card faixa-avisos vazia" id="faixaAvisos"><span class="fa-tit">${SINO_SVG}Avisos</span><span class="fa-top">Os avisos aparecem quando os dados forem atualizados.</span></div>`;
     if (S.notifs == null) return `<div class="card faixa-avisos" id="faixaAvisos" aria-busy="true"><div class="esq esq-linha" style="width:55%;margin:0"></div></div>`;
     if (S.semTabelaAv) return `<div class="card faixa-avisos" id="faixaAvisos"><span class="fa-tit">${SINO_SVG}Avisos</span><span class="fa-top">Falta criar a tabela de avisos no Supabase (arquivo notificacoes.sql).</span></div>`;
-    const nl = avNaoLidos(), c = contagemCats(nl);
+    const nl = avNaoLidos().filter(noSino), c = contagemCats(nl);
     if (!nl.length) return `<div class="card faixa-avisos vazia" id="faixaAvisos"><span class="fa-tit">${SINO_SVG}Avisos</span><span class="fa-top">Tudo em dia: nenhum aviso novo.</span><button class="link" type="button" data-tela="avisos">Ver histórico</button></div>`;
     const top = [...nl].sort(ordemAv)[0];
     return `<div class="card faixa-avisos" id="faixaAvisos"><span class="fa-tit">${SINO_SVG}Avisos</span>
@@ -890,7 +892,7 @@
       <button class="link" type="button" data-tela="avisos">Ver todos (${nl.length})</button></div>`;
   }
   function desenharCaixa() {
-    const box = $("#caixaAvisos"), cat = S.caixaCat || "", base = (S.notifs || []).filter(avAtivo), l = base.filter((n) => !cat || n.categoria === cat).sort(ordemAv).slice(0, 8), c = contagemCats(base.filter((n) => !n.lida_em));
+    const box = $("#caixaAvisos"), cat = S.caixaCat || "", base = (S.notifs || []).filter(avAtivo).filter(noSino), l = base.filter((n) => !cat || n.categoria === cat).sort(ordemAv).slice(0, 8), c = contagemCats(base.filter((n) => !n.lida_em));
     box.innerHTML = `<div class="cx-topo"><b>Avisos</b><span class="espaco"></span>${avNaoLidos().length ? '<button class="link" type="button" data-acao="aviso-todas-lidas">Marcar todas como lidas</button>' : ""}</div>
       <div class="cx-chips"><button type="button" class="chip-av${cat ? "" : " on"}" data-acao="caixa-cat" data-cat="">Todas</button>${ORDEM_CAT.filter((k) => base.some((n) => n.categoria === k)).map((k) => `<button type="button" class="chip-av cat-${k}${cat === k ? " on" : ""}" data-acao="caixa-cat" data-cat="${k}">${esc(CAT_AV[k].nome)}${c[k] ? ` <b>${c[k]}</b>` : ""}</button>`).join("")}</div>
       ${S.notifs == null ? '<p class="vazio">Carregando...</p>' : S.semTabelaAv ? '<p class="vazio">Falta criar a tabela de avisos no Supabase (arquivo notificacoes.sql).</p>' : l.length ? `<ul class="av-lista">${l.map((n) => itemAviso(n, true)).join("")}</ul>` : '<p class="vazio">Nenhum aviso agora.</p>'}
@@ -1168,7 +1170,7 @@
 
   function montarMenu() {
     const atrasadas = S.amostras.filter((a) => a.decisao === "testando" && a.prazo_postar && a.prazo_postar < hojeISO()).length;
-    $("#menuItens").innerHTML = TELAS.map(([id, nome]) => `<button class="menu-item" type="button" data-tela="${id}" data-dica="${nome}"${S.tela === id ? ' aria-current="page"' : ""}><svg class="i" viewBox="0 0 24 24">${ICONES[id]}</svg><span class="rotulo">${nome}</span>${id === "amostras" && atrasadas ? `<span class="bolinha" title="amostras com prazo vencido">${atrasadas}</span>` : ""}${id === "avisos" ? `<span class="bolinha" title="avisos não lidos"${avNaoLidos().length ? "" : " hidden"}>${Math.min(avNaoLidos().length, 99)}</span>` : ""}</button>`).join("");
+    $("#menuItens").innerHTML = TELAS.map(([id, nome]) => `<button class="menu-item" type="button" data-tela="${id}" data-dica="${nome}"${S.tela === id ? ' aria-current="page"' : ""}><svg class="i" viewBox="0 0 24 24">${ICONES[id]}</svg><span class="rotulo">${nome}</span>${id === "amostras" && atrasadas ? `<span class="bolinha" title="amostras com prazo vencido">${atrasadas}</span>` : ""}${id === "avisos" ? `<span class="bolinha" title="avisos não lidos"${avNaoLidos().filter(noSino).length ? "" : " hidden"}>${Math.min(avNaoLidos().filter(noSino).length, 99)}</span>` : ""}</button>`).join("");
     $$('.menu-rodape [data-tela]').forEach((b) => b.toggleAttribute("aria-current", S.tela === b.dataset.tela));
     $$(".assina").forEach((el) => { el.textContent = (S.perfil.nome || "").trim() || "Meu painel"; });
     const nomeQuem = (S.perfil.nome || "").trim() || (S.user && S.user.email) || "", arroba = (S.perfil.tiktok || "").trim();
@@ -1205,7 +1207,7 @@
   const marcarDia = (k) => { try { localStorage.setItem(k, hojeISO()); } catch (_) {} };
   // Lembrete da manhã por notificação (o envio fica no Supabase do curso; só guarda o endereço de notificação e a hora)
   const LEMBRETE = { url: "https://heajflidlhgmzvhpjtuy.supabase.co/functions/v1/lembrete-push", chave: "BIMzUgEF1Qtd09pPqrd2ceH0SsJqRKYJuWj1OhTRbup7WDZwBBypAy4o1CdZHTUfgp7DB-rSuAb8vo3Iz0pgZkA" };
-  const pushPossivel = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window && location.protocol === "https:";
+  const pushPossivel = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window && (location.protocol === "https:" || /^(localhost|127\.0\.0\.1)$/.test(location.hostname));   // localhost: só para testar
   const b64u = (t) => { const p = "=".repeat((4 - t.length % 4) % 4), b = atob((t + p).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(b, (c) => c.charCodeAt(0)); };
   const lerLembrete = () => { try { return +localStorage.getItem("painel-lembrete-hora") || 0; } catch (_) { return 0; } };
   async function chamarLembrete(rota, corpo) {
@@ -1237,6 +1239,90 @@
         <div class="controles" style="margin-top:10px"><button class="btn sec pequeno" type="button" data-acao="lembrete-testar">Mandar um teste</button><button class="link" type="button" data-acao="lembrete-desligar">Desligar</button></div>`
       : `<p class="frase" style="margin-top:0">Toda manhã chega uma notificação no celular lembrando de subir o extrato, mesmo com o app fechado.</p>
         <div class="controles"><label class="lbl" for="lembreteHora" style="margin:0">Hora</label><select class="inp" id="lembreteHora" style="width:auto">${horas}</select><button class="btn pequeno" type="button" data-acao="lembrete-ligar">Ativar lembrete</button></div>`}</div>`;
+  }
+  /* ---------- NOTIFICAÇÕES NO CELULAR (Fase 2): função "notificacoes", separada do lembrete dos alunos ----------
+     Cada aparelho guarda uma inscrição só. Ao ativar aqui, o aparelho sai do lembrete antigo e passa para o novo,
+     que manda o mesmo lembrete do extrato e os avisos urgentes. Se o novo não responder, o antigo volta como estava. */
+  const NOTIF = { url: "https://heajflidlhgmzvhpjtuy.supabase.co/functions/v1/notificacoes", chave: "BBCP8DGw_3z7YymTR6ExBqhvqnmhQRFCXBWqIZuQ2ZmM8C-dKudY1_rtn_qFfHszcfgdWBh2rsKcSpxp1Ha1C4M" };
+  const PREFS_PAD = { lembrete_hora: null, silencio: { de: 22, ate: 7 }, modo: "na_hora", push: { falha: true, estoque: true }, ocultas: [] };
+  function prefsNotif() {
+    const p = (S.perfil && S.perfil.notif_prefs) || {}, h = (v, d) => (Number.isInteger(+v) && v !== null && v !== "" && +v >= 0 && +v <= 23 ? +v : d);
+    const lh = p.lembrete_hora == null ? NaN : +p.lembrete_hora;
+    return { lembrete_hora: Number.isInteger(lh) && lh >= 5 && lh <= 12 ? lh : null, silencio: { de: h((p.silencio || {}).de, 22), ate: h((p.silencio || {}).ate, 7) },
+      modo: p.modo === "resumo" ? "resumo" : "na_hora", push: { falha: (p.push || {}).falha !== false, estoque: (p.push || {}).estoque !== false }, ocultas: Array.isArray(p.ocultas) ? p.ocultas : [] };
+  }
+  const noSino = (n) => !prefsNotif().ocultas.includes(n.categoria);
+  const chaveDe = (sub) => { try { const k = sub && sub.options && sub.options.applicationServerKey; return k ? btoa(String.fromCharCode(...new Uint8Array(k))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") : ""; } catch (_) { return ""; } };
+  async function subAtual() { if (!pushPossivel()) return null; const reg = await navigator.serviceWorker.getRegistration(); return reg ? reg.pushManager.getSubscription() : null; }
+  async function chamarNotif(rota, corpo) {
+    const tk = await API.token(); if (!tk) throw new Error("Entre no painel de novo para mexer nas notificações.");
+    const r = await fetch(NOTIF.url + "/" + rota, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + tk, apikey: CFG.SUPABASE_ANON_KEY || "" }, body: JSON.stringify(corpo || {}) });
+    const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.erro || "Não consegui falar com as notificações agora. Tente de novo em alguns minutos."); return j;
+  }
+  const nomeAparelho = () => { const u = navigator.userAgent; return (/iphone/i.test(u) ? "iPhone" : /ipad/i.test(u) ? "iPad" : /android/i.test(u) ? "Android" : /mac/i.test(u) ? "Mac" : /windows/i.test(u) ? "Windows" : "Navegador") + (instalado() ? " (app)" : ""); };
+  async function ativarNotif() {
+    if (ehIOS() && !instalado()) throw new Error("No iPhone, primeiro instale o painel na tela inicial (Safari > Compartilhar > Adicionar à Tela de Início) e abra por lá.");
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") throw new Error("As notificações ficaram bloqueadas. Libere nas configurações do navegador (ou do celular) e tente de novo.");
+    const reg = await navigator.serviceWorker.ready, velha = await reg.pushManager.getSubscription(), eraAntigo = velha && chaveDe(velha) === LEMBRETE.chave, horaAntiga = lerLembrete();
+    if (velha && chaveDe(velha) === NOTIF.chave) { await chamarNotif("inscrever", { sub: velha.toJSON(), aparelho: nomeAparelho(), painel: location.origin + location.pathname }); return { ja: true }; }
+    if (velha) await velha.unsubscribe();
+    let nova = null;
+    try {
+      nova = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(NOTIF.chave) });
+      await chamarNotif("inscrever", { sub: nova.toJSON(), aparelho: nomeAparelho(), painel: location.origin + location.pathname });
+      const t = await chamarNotif("testar", { endpoint: nova.endpoint });
+      if (!t.ok) throw new Error("A notificação de teste não chegou neste aparelho. Nada mudou: tente de novo em alguns minutos.");
+    } catch (er) {   // o novo não funcionou: tira a inscrição nova e devolve o lembrete antigo como estava
+      if (nova) { await chamarNotif("sair", { endpoint: nova.endpoint }).catch(() => {}); await nova.unsubscribe().catch(() => {}); }
+      if (eraAntigo && horaAntiga) {
+        try { const s2 = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(LEMBRETE.chave) }); await chamarLembrete("inscrever", { sub: s2.toJSON(), hora: horaAntiga, painel: location.origin + location.pathname }); }
+        catch (_) { try { localStorage.removeItem("painel-lembrete-hora"); } catch (__) {} }
+        if (velha.endpoint) await chamarLembrete("sair", { endpoint: velha.endpoint }).catch(() => {});
+      }
+      throw er;
+    }
+    // o novo funcionou: só agora o aparelho sai do lembrete antigo, e a hora escolhida lá vem junto
+    if (eraAntigo) await chamarLembrete("sair", { endpoint: velha.endpoint }).catch(() => {});
+    try { localStorage.removeItem("painel-lembrete-hora"); localStorage.removeItem("painel-avisos-push"); } catch (_) {}
+    const pr = prefsNotif();
+    if (horaAntiga && pr.lembrete_hora == null) await salvarPrefsNotif({ ...pr, lembrete_hora: horaAntiga }).catch(() => {});
+    return { migrou: !!eraAntigo, hora: horaAntiga };
+  }
+  async function desligarNotif() {
+    const sub = await subAtual(); if (!sub || chaveDe(sub) !== NOTIF.chave) return;
+    await chamarNotif("sair", { endpoint: sub.endpoint }).catch(() => {}); await sub.unsubscribe().catch(() => {});
+  }
+  async function salvarPrefsNotif(p) { await API.salvarPerfil({ notif_prefs: p }); S.perfil.notif_prefs = p; atualizarAvisosUI(); }
+  // Avisos urgentes novos: pede para a função conferir agora (sem esperar a próxima hora)
+  function avisarServidor() { if (!DEMO && S.user) chamarNotif("avisar").catch(() => {}); }
+  async function desenharNotif() {
+    const el = $("#cardNotif"); if (!el) return;
+    const pr = prefsNotif(), sub = await subAtual().catch(() => null), k = chaveDe(sub), aqui = k === NOTIF.chave && Notification.permission === "granted", antigo = k === LEMBRETE.chave && lerLembrete();
+    const hs = (sel, de, ate) => Array.from({ length: ate - de + 1 }, (_, i) => (de + i) % 24).map((x) => `<option value="${x}"${sel === x ? " selected" : ""}>${x}h</option>`).join("");
+    const ck = (id, on, txt) => `<label class="ck-notif"><input type="checkbox" id="${id}"${on ? " checked" : ""}> ${txt}</label>`;
+    const aparelho = DEMO ? `<p class="frase" style="margin-top:0">No exemplo, as notificações não são enviadas.</p>`
+      : !pushPossivel() ? `<p class="frase" style="margin-top:0">${ehIOS() ? "No iPhone, as notificações chegam depois de instalar o painel na tela inicial (iOS 16.4 ou mais novo) e abrir por lá." : "Este navegador não recebe notificação. Abra o painel pelo endereço https no Chrome do celular ou do computador."}</p>`
+      : aqui ? `<p class="ok-msg">Ligadas neste aparelho.</p><div class="controles" style="margin-top:10px"><button class="btn sec pequeno" type="button" data-acao="notif-testar">Mandar um teste</button><button class="link" type="button" data-acao="notif-desligar">Desligar neste aparelho</button></div>`
+      : `<p class="frase" style="margin-top:0">${antigo ? `Este aparelho ainda recebe o lembrete antigo (às ${antigo}h). Ao ativar, ele passa para as notificações novas com a mesma hora; se algo falhar, o lembrete antigo continua como está.` : "Ative para receber neste aparelho, mesmo com o painel fechado."}</p><button class="btn pequeno" type="button" data-acao="notif-ativar">Ativar neste aparelho</button>`;
+    el.innerHTML = `<div class="card-topo"><h2>Notificações</h2><span class="sub">lembrete do extrato e avisos urgentes, mesmo com o painel fechado</span></div>
+      ${aparelho}
+      <form id="formNotif" class="form-notif">
+        <div><label class="lbl" for="nfHora">Lembrete do extrato</label><select class="inp" id="nfHora" style="width:auto"><option value="">Desligado</option>${hs(pr.lembrete_hora, 6, 11)}</select></div>
+        <div><p class="lbl">Avisos urgentes no celular</p>${ck("nfFalha", pr.push.falha, "Falhas (importação, atualização, transcrição)")}${ck("nfEstoque", pr.push.estoque, "Produto que fica sem vídeo hoje")}
+          <p class="frase" style="margin:6px 0 0">Os outros avisos ficam só no sino. O celular mostra só o assunto, sem valores; os detalhes ficam no painel. No máximo 6 por dia.</p></div>
+        <div><label class="lbl" for="nfModo">Quando mandar os urgentes</label><select class="inp" id="nfModo" style="width:auto"><option value="na_hora"${pr.modo === "na_hora" ? " selected" : ""}>Na hora</option><option value="resumo"${pr.modo === "resumo" ? " selected" : ""}>Só junto do lembrete da manhã</option></select></div>
+        <div><p class="lbl">Horário de silêncio <small>nada chega nesse intervalo; o que for urgente espera acabar</small></p><div class="controles"><span>das</span><select class="inp" id="nfDe" style="width:auto">${hs(pr.silencio.de, 18, 24)}</select><span>às</span><select class="inp" id="nfAte" style="width:auto">${hs(pr.silencio.ate, 5, 10)}</select></div></div>
+        <div><p class="lbl">Mostrar no sino</p><div class="ck-grade">${ORDEM_CAT.map((c) => ck("nfCat-" + c, !pr.ocultas.includes(c), esc(CAT_AV[c].nome))).join("")}</div>
+          <p class="frase" style="margin:6px 0 0">O que estiver desmarcado continua na central de avisos, só não conta no sino.</p></div>
+        <div><button class="btn" type="submit">Salvar preferências</button></div>
+      </form>`;
+    $("#formNotif").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const v = $("#nfHora").value, p = { lembrete_hora: v === "" ? null : +v, silencio: { de: +$("#nfDe").value, ate: +$("#nfAte").value }, modo: $("#nfModo").value,
+        push: { falha: $("#nfFalha").checked, estoque: $("#nfEstoque").checked }, ocultas: ORDEM_CAT.filter((c) => !$("#nfCat-" + c).checked) };
+      try { await salvarPrefsNotif(p); toast("Preferências salvas. Valem para todos os seus aparelhos."); } catch (er) { toast(traduz(er), true); }
+    });
   }
   function comoInstalar() {
     if (instalado()) return `<p class="ok-msg">O painel já está instalado como app neste aparelho.</p>`;
@@ -1891,8 +1977,9 @@
       </div>
       <div class="card" id="cardContas"></div>
       <div class="card" id="cardAparencia"></div>
-      <div class="card" id="cardApp"><div class="card-topo"><h2>App no celular</h2><span class="sub">ícone na tela inicial e lembrete de manhã pra subir o extrato</span></div>${comoInstalar()}${cardLembrete()}</div>`;
-    desenharContas();
+      <div class="card" id="cardApp"><div class="card-topo"><h2>App no celular</h2><span class="sub">ícone na tela inicial</span></div>${comoInstalar()}</div>
+      <div class="card" id="cardNotif"></div>`;
+    desenharContas(); desenharNotif();
     S.ap = { estilo: normEstilo(p.estilo || document.documentElement.dataset.estilo), cor: normPaleta(p.cor || document.documentElement.dataset.paleta), custom: normCustom(p.cor_custom) };
     desenharAparencia();
     const u = $("#pUsarSug"); if (u) u.addEventListener("click", () => { $("#pMetaG").value = sug.valor; toast("Sugestão colocada. Clique em Salvar."); });
@@ -2495,6 +2582,9 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
       else if (a === "ped-per") { S.pedPer = t.dataset.v; irPara("pedidos", true); }
       else if (a === "ped-filtro") { S.pedFiltro = t.dataset.v; irPara("pedidos", true); }
       else if (a === "esgotado") { await marcarEsgotado(t.dataset.id, true); }
+      else if (a === "notif-ativar") { t.disabled = true; try { const r = await ativarNotif(); toast(r.ja ? "Este aparelho já estava ligado." : r.migrou ? `Pronto: notificações ligadas e o lembrete das ${r.hora}h passou para o sistema novo. Mandei um teste.` : "Notificações ligadas. Mandei um teste agora."); } catch (er) { toast(er.message || traduz(er), true); } desenharNotif(); }
+      else if (a === "notif-testar") { try { const sub = await subAtual(); if (!sub) throw new Error("As notificações não estão ligadas neste aparelho."); const r = await chamarNotif("testar", { endpoint: sub.endpoint }); if (!r.ok) throw new Error("Não chegou. Desligue e ative de novo neste aparelho."); toast("Mandei. Deve chegar em alguns segundos."); } catch (er) { toast(er.message || traduz(er), true); } }
+      else if (a === "notif-desligar") { await desligarNotif(); toast("Notificações desligadas neste aparelho."); desenharNotif(); }
       else if (a === "lembrete-ligar") { t.disabled = true; try { await ativarLembrete(+$("#lembreteHora").value || 8); toast("Lembrete ligado. Mandei uma notificação de teste agora."); } catch (er) { toast(er.message || traduz(er), true); } irPara(S.tela, true); }
       else if (a === "lembrete-testar") { try { const reg = await navigator.serviceWorker.ready, sub = await reg.pushManager.getSubscription(); if (!sub) throw new Error("O lembrete não está ligado neste celular."); await chamarLembrete("testar", { endpoint: sub.endpoint }); toast("Mandei. Deve chegar em alguns segundos."); } catch (er) { toast(er.message || traduz(er), true); } }
       else if (a === "lembrete-desligar") { await desligarLembrete(); toast("Lembrete desligado neste celular."); irPara(S.tela, true); }
@@ -2675,6 +2765,7 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
   $("#sair").addEventListener("click", async () => {
     S.provisorio = false; seloAtualizando(null); $("#app").hidden = true; $("#conteudo").innerHTML = "";
     await apagarDadosGuardados();
+    if (!DEMO) await Promise.race([desligarNotif().catch(() => {}), new Promise((r) => setTimeout(r, 4000))]);   // o aparelho deixa de receber as notificações desta conta
     try { await API.sair(); } catch (e) { console.warn(e); }
     S.user = null; S.perfil = null; S.notifs = null;
     if (DEMO) { mostrarEntrada(); return; }

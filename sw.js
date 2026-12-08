@@ -1,6 +1,6 @@
 /* App do painel no celular. Sempre busca a versão nova primeiro; sem internet, abre a última que guardou.
    Só guarda os arquivos do próprio painel (nunca os dados do Supabase). */
-const CACHE = "painel-v3";
+const CACHE = "painel-v4";
 const ARQUIVOS = ["./", "./index.html", "./app.css", "./app.js", "./config.js", "./manifest.webmanifest", "./icone-192.png", "./icone-512.png"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ARQUIVOS)).catch(() => {})); self.skipWaiting(); });
 self.addEventListener("activate", (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });
@@ -11,10 +11,13 @@ self.addEventListener("fetch", (e) => {
     .catch(() => caches.match(r, { ignoreSearch: true }).then((m) => m || caches.match("./index.html"))));
 });
 
-/* Lembrete da manhã: chega mesmo com o app fechado */
+/* Notificações: o lembrete da manhã (antigo ou novo) e os avisos urgentes. Chegam mesmo com o app fechado.
+   O lembrete antigo não manda "tag": continua como antes (tag do extrato, abre em Importar). */
+const TAGS = ["lembrete-extrato", "aviso-urgente", "teste"];
 self.addEventListener("push", (e) => {
   let d = {}; try { d = e.data ? e.data.json() : {}; } catch (_) { d = { corpo: e.data && e.data.text() }; }
-  e.waitUntil(self.registration.showNotification(d.titulo || "Meu painel", { body: d.corpo || "Hora de subir o extrato.", icon: "icone-192.png", badge: "icone-192.png", data: { url: d.url || "./#importar" }, tag: "lembrete-extrato" }));
+  const tag = TAGS.includes(d.tag) ? d.tag : "lembrete-extrato";
+  e.waitUntil(self.registration.showNotification(d.titulo || "Meu painel", { body: d.corpo || "Hora de subir o extrato.", icon: "icone-192.png", badge: "icone-192.png", data: { url: d.url || "./#importar" }, tag, renotify: tag === "aviso-urgente" }));
 });
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
