@@ -2202,14 +2202,18 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
     const nova = (nome) => { atual = { parte: nome, fala: [], imagem: [], texto: [], vozes: [], opcoes: [] }; cenas.push(atual); quem = ""; modo = "fala"; };
     // PERSONAGEM 1: / PERSONAGEM 2 (mãe): separa as falas de cada um
     let quem = "", modo = "fala";
-    const rePers = /^(PERSONAGEM\s*(?:\d{1,2}|[A-D](?![\wÀ-ú]))|P\d{1,2})\s*(\(([^)]{1,30})\))?\s*:\s*(.*)$/i;
-    const nomePers = (m) => { const n = m[1].replace(/^P(\d)/i, "Personagem $1").replace(/\s+/g, " ").replace(/^personagem\s*(\w+)/i, (_, x) => "Personagem " + x.toUpperCase()); return m[3] ? `${n} (${m[3].trim()})` : n; };
+    // também "PERSONAGEM A, olhando pro B:" e "PERSONAGEM A pro B:" (a direção vira o parêntese)
+    const rePers = /^(PERSONAGEM\s*(?:\d{1,2}|[A-D](?![\wÀ-ú]))|P\d{1,2})\s*(?:\(([^)]{1,30})\)|(?:[,–—-]\s*|\s+(?=(?:pr[oa]|para|pras?|olhando|virad[oa]|falando)\s))([^:"“”()]{1,60}))?\s*:\s*(.*)$/i;
+    const nomePers = (m) => { const n = m[1].replace(/^P(\d)/i, "Personagem $1").replace(/\s+/g, " ").replace(/^personagem\s*(\w+)/i, (_, x) => "Personagem " + x.toUpperCase()); const d = (m[2] || m[3] || "").trim(); return d ? `${n} (${d})` : n; };
+    // "... / PERSONAGEM A: ..." na mesma linha: cada um fala separado
+    const reTroca = /\s+\/\s+(?=(?:PERSONAGEM\s*(?:\d{1,2}|[A-D](?![\wÀ-ú]))|P\d{1,2})\s*[(,:–—-])/i;
     // (Personagem A, fone na mão) "fala" (B) "fala": marcas no meio do texto. A letra sozinha só vale se a copy nomear personagem.
     const reMarca = /(^|[\s"”“.!?])\(\s*(?:(personagem)\s*([A-D]|\d{1,2})|([A-D]))\s*(?:[,:–-]\s*([^)]{1,120}))?\)\s*:?\s*/gi;
     const temPers = /\(\s*personagem\s*(?:[A-D]|\d{1,2})\s*[,):–-]/i.test(txt) || /^\W*personagem\s*[A-D]\b/im.test(txt) || (/\(A\)/.test(txt) && /\(B\)/.test(txt));
     const solta = (t) => { const v = t.trim(), m = v.match(/^["“]([^"“”]*)["”]$/); return m ? m[1].trim() : v; };
     const poeUma = (t, q) => { if (!t) return; atual.fala.push(t); atual.vozes.push({ q, t }); };
     const poeFala = (t) => {
+      if (reTroca.test(t)) { t.split(reTroca).forEach(poeFala); return; }
       let m; if ((m = t.match(rePers))) { quem = nomePers(m); t = m[4]; }
       if (!t) return;
       if (!temPers) { poeUma(t, quem); return; }
