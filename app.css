@@ -841,7 +841,7 @@ tr.linha-clica { cursor: pointer; } tr.linha-clica:hover td { background: var(--
 .barra-sino { position: sticky; top: 0; z-index: 40; height: 0; display: flex; justify-content: flex-end; padding-right: max(28px, env(safe-area-inset-right, 0px)); pointer-events: none; }
 .barra-sino .sino { margin-top: 26px; pointer-events: auto; }
 .topo-celular .sino { margin-left: 4px; width: 36px; height: 36px; box-shadow: none; }
-.caixa-avisos { position: fixed; top: 74px; right: max(28px, env(safe-area-inset-right, 0px)); z-index: 60; width: min(400px, calc(100vw - 32px)); max-height: min(560px, calc(100vh - 100px)); overflow-y: auto; background: var(--card); border: 1px solid var(--linha); border-radius: 16px; box-shadow: var(--sombra-alta); padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.caixa-avisos { position: fixed; top: 74px; right: max(28px, env(safe-area-inset-right, 0px)); z-index: 60; width: min(400px, calc(100vw - 32px)); max-height: min(560px, calc(100vh - 100px)); overflow-y: auto; background-color: var(--creme); background-image: linear-gradient(var(--card), var(--card)); -webkit-backdrop-filter: blur(18px) saturate(150%); backdrop-filter: blur(18px) saturate(150%); border: 1px solid var(--linha); border-radius: 16px; box-shadow: var(--sombra-alta); padding: 14px; display: flex; flex-direction: column; gap: 10px; }
 .caixa-avisos[hidden] { display: none; }
 .cx-topo { display: flex; align-items: center; gap: 8px; font-size: 15px; }
 .cx-rodape { border-top: 1px solid var(--linha); padding-top: 8px; text-align: center; }
@@ -849,7 +849,7 @@ tr.linha-clica { cursor: pointer; } tr.linha-clica:hover td { background: var(--
 .chip-av { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--linha); background: var(--campo); color: var(--texto); border-radius: 999px; padding: 4px 10px; font-size: 12.5px; cursor: pointer; }
 .chip-av .i { width: 14px; height: 14px; }
 .chip-av b { font-weight: 700; }
-.chip-av.on { background: var(--texto); color: var(--card); border-color: var(--texto); }
+.chip-av.on { background: var(--texto); color: var(--creme); border-color: var(--texto); }   /* --creme é sólido em todos os estilos (o --card do vidro é transparente) */
 .av-lista { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .av-item { display: grid; grid-template-columns: 32px 1fr auto; gap: 10px; align-items: start; padding: 10px 4px; border-top: 1px solid var(--linha); }
 .av-lista .av-item:first-child { border-top: 0; }
