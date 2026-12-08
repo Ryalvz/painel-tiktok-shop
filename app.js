@@ -1452,12 +1452,12 @@
         </form></div>
       <div class="card"><div class="tabela-caixa"><table><thead><tr><th>Produto</th><th>Recebi</th><th>Postar até</th><th class="num">Custo (R$)</th><th class="num">Comissão já gerada</th><th class="num">Vídeos postados</th><th class="num">Vídeos pra testar</th><th>Decisão</th><th></th></tr></thead><tbody>
         ${l.map((a) => { const atras = a.decisao === "testando" && a.prazo_postar && a.prazo_postar < hoje; return `<tr><td><div class="td-nome">${esc(a.produto)}</div></td><td>${dataBR(a.recebida_em)}</td><td>${a.prazo_postar ? `<span class="selo ${atras ? "desce" : ""}">${dataBR(a.prazo_postar)}${atras ? " · atrasada" : ""}</span>` : ""}</td><td class="num"><input class="inp inp-tab" type="number" min="0" step="0.01" value="${(+a.custo || 0).toFixed(2)}" data-acao="custo-amostra" data-id="${a.id}" aria-label="Custo de ${esc(a.produto)}"></td><td class="num">${real(vendasDe(a.produto))}</td>
-          <td class="num">${(() => { const t = testeAmostra(a); return `${t.post}${t.bateu && a.decisao === "testando" ? `<br><span class="selo ${t.ped ? "sobe" : "desce"}">${t.ped ? "teste concluído" : "pare de testar"}</span>` : ""}`; })()}</td>
+          <td class="num">${(() => { const t = testeAmostra(a); return `<input class="inp inp-tab" type="number" min="0" max="200" step="1" value="${t.post}" data-acao="postados-amostra" data-id="${a.id}" aria-label="Vídeos postados de ${esc(a.produto)}" title="Postou pelo celular? Corrija aqui">${t.bateu && a.decisao === "testando" ? `<br><span class="selo ${t.ped ? "sobe" : "desce"}">${t.ped ? "teste concluído" : "pare de testar"}</span>` : ""}`; })()}</td>
           <td class="num"><input class="inp inp-tab" type="number" min="1" max="100" step="1" value="${+a.meta_videos || ""}" placeholder="-" data-acao="meta-amostra" data-id="${a.id}" aria-label="Vídeos pra testar ${esc(a.produto)}"></td>
           <td><select class="inp" data-acao="decisao" data-id="${a.id}" aria-label="Decisão">${Object.entries(DECISOES).map(([k, n]) => `<option value="${k}"${a.decisao === k ? " selected" : ""}>${n}</option>`).join("")}</select></td>
           <td><button class="x" type="button" data-acao="apagar-amostra" data-id="${a.id}" aria-label="Apagar">×</button></td></tr>`; }).join("") || '<tr><td colspan="9"><p class="vazio">Nenhuma amostra cadastrada.</p></td></tr>'}
       </tbody></table></div>
-      <p class="frase">As amostras em "Testando" entram nos testes do plano do dia, a de prazo mais perto primeiro. Comissão já gerada procura o nome do produto nos seus pedidos. Custo e vídeos pra testar você muda direto na tabela. Bateu os vídeos pra testar sem venda? O painel avisa pra parar.</p></div>`;
+      <p class="frase">As amostras em "Testando" entram nos testes do plano do dia, a de prazo mais perto primeiro. Comissão já gerada procura o nome do produto nos seus pedidos. Custo, vídeos postados e vídeos pra testar você muda direto na tabela (postou direto pelo celular? corrija o número de postados). Bateu os vídeos pra testar sem venda? O painel avisa pra parar.</p></div>`;
     $("#formAmostra").addEventListener("submit", async (e) => {
       e.preventDefault(); const produto = $("#aProd").value.trim(); if (!produto) return;
       const a = await API.novaAmostra({ produto: produto.slice(0, 300), recebida_em: $("#aReceb").value || null, prazo_postar: $("#aPrazo").value || null, custo: Number($("#aCusto").value) || 0, decisao: "testando", ...(+$("#aMeta").value > 0 ? { meta_videos: Math.min(100, Math.round(+$("#aMeta").value)) } : {}) });
@@ -2226,6 +2226,20 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
       } else if (t.dataset.acao === "custo-amostra") {
         const id = Number(t.dataset.id), v = Math.max(0, Math.round((Number(String(t.value).replace(",", ".")) || 0) * 100) / 100);
         await API.mudarAmostra(id, { custo: v }); const am = S.amostras.find((x) => x.id === id); if (am) am.custo = v; t.value = v.toFixed(2); toast("Custo salvo.");
+      } else if (t.dataset.acao === "postados-amostra") {
+        // Corrige a conta: a mais cria vídeos postados hoje para a amostra; a menos tira os postados mais recentes dela (os lançados à mão primeiro)
+        const id = Number(t.dataset.id), am = S.amostras.find((x) => x.id === id); if (!am) return;
+        await carregarRecentes();
+        const atual = testeAmostra(am).post, novo = Math.max(0, Math.min(200, Math.round(Number(t.value)) || 0));
+        if (novo > atual) await API.novosVideos(Array.from({ length: novo - atual }, () => ({ data: hojeISO(), hora: null, produto: am.produto.slice(0, 300), bloco: "teste", status: "postado" })));
+        else if (novo < atual) {
+          const desde = am.recebida_em || "0000-01-01", n = atual - novo;
+          if (!confirm(`Tirar ${plural(n, "vídeo postado", "vídeos postados")} de ${am.produto} da conta? ${n === 1 ? "Ele sai" : "Eles saem"} também da agenda do dia em que ${n === 1 ? "foi postado" : "foram postados"}.`)) { t.value = atual; return; }
+          const l = (S.vidsRec || []).filter((v) => v.status !== "editado" && stEf(v) === "postado" && v.data >= desde && mesmoProduto(v.produto, am.produto))
+            .sort((a, b) => (a.hora ? 1 : 0) - (b.hora ? 1 : 0) || String(b.data).localeCompare(String(a.data)) || b.id - a.id);
+          for (const v of l.slice(0, n)) await API.apagarVideo(v.id);
+        }
+        if (novo !== atual) { toast(`Salvo: ${plural(novo, "vídeo postado", "vídeos postados")}.`); S.videosHoje = await API.videos(hojeISO(), hojeISO()); irPara("amostras", true); }
       } else if (t.dataset.acao === "meta-amostra") {
         const id = Number(t.dataset.id), n = Math.round(Number(t.value)) || 0, v = n > 0 ? Math.min(100, n) : null;
         await API.mudarAmostra(id, { meta_videos: v }); const am = S.amostras.find((x) => x.id === id); if (am) am.meta_videos = v;
