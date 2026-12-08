@@ -896,19 +896,26 @@
       ${S.notifs == null ? '<p class="vazio">Carregando...</p>' : S.semTabelaAv ? '<p class="vazio">Falta criar a tabela de avisos no Supabase (arquivo notificacoes.sql).</p>' : l.length ? `<ul class="av-lista">${l.map((n) => itemAviso(n, true)).join("")}</ul>` : '<p class="vazio">Nenhum aviso agora.</p>'}
       <div class="cx-rodape"><button class="link" type="button" data-tela="avisos">Abrir a central de avisos</button></div>`;
   }
-  const ehCelular = () => window.matchMedia && matchMedia("(max-width: 900px)").matches;
+  // só no celular (tela bem estreita) o sino abre a central inteira; tocar de novo ou Esc volta para onde estava
+  const ehCelular = () => window.matchMedia && matchMedia("(max-width: 560px)").matches;
+  const sinoVisivel = () => $$("[data-sino]").find((b) => b.offsetParent);
+  function voltarDosAvisos() { const t = S.antesAvisos; S.antesAvisos = null; if (S.tela === "avisos" && t && t !== "avisos") { irPara(t); const s = sinoVisivel(); if (s) s.focus(); return true; } return false; }
   function abrirCaixa(abrir) {
     const box = $("#caixaAvisos"), vai = abrir == null ? box.hidden : abrir;
-    if (vai && ehCelular()) { irPara("avisos"); return; }   // no celular o sino abre a central inteira
+    if (vai && ehCelular()) { if (S.tela === "avisos") { voltarDosAvisos(); return; } S.antesAvisos = S.tela; irPara("avisos"); return; }
     box.hidden = !vai; $$("[data-sino]").forEach((b) => b.setAttribute("aria-expanded", String(vai)));
-    if (vai) { const s = $(".barra-sino [data-sino]"); if (s) box.style.top = Math.round(s.getBoundingClientRect().bottom + 10) + "px"; desenharCaixa(); agendarSync(); }
+    if (vai) { const s = sinoVisivel(); if (s) { const r = s.getBoundingClientRect(); box.style.top = Math.round(r.bottom + 10) + "px"; box.style.right = Math.max(12, Math.round(innerWidth - r.right)) + "px"; } desenharCaixa(); agendarSync(); }
   }
   document.addEventListener("click", (e) => {
     const sino = e.target.closest("[data-sino]");
     if (sino) { abrirCaixa(); return; }
     const box = $("#caixaAvisos"); if (!box.hidden && (!box.contains(e.target) || e.target.closest('[data-tela],[data-acao="aviso-abrir"]'))) abrirCaixa(false);
   });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#caixaAvisos").hidden) { abrirCaixa(false); const s = $(".barra-sino [data-sino]"); if (s) s.focus(); } });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (!$("#caixaAvisos").hidden) { abrirCaixa(false); const s = sinoVisivel(); if (s) s.focus(); }
+    else if (S.antesAvisos && !$("#menu").classList.contains("aberto")) voltarDosAvisos();
+  });
 
   /* ---------- Central de avisos (tela) ---------- */
   async function telaAvisos(el) {
