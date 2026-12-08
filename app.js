@@ -770,7 +770,8 @@
     // vídeos: agendados (status "agendado" na agenda) e marcados como postado de verdade (status "postado"); nada é presumido pelo horário
     const vids = (S.vidsRec || []).filter((v) => v.status !== "editado"), rotDia = (d) => (d === h ? "hoje" : d === somaDias(h, 1) ? "amanhã" : d === somaDias(h, -1) ? "ontem" : dataBR(d));
     for (let k = 0; k <= 7; k++) { const d = somaDias(h, k), n = vids.filter((v) => v.status === "agendado" && v.data === d).length;
-      if (n) add({ pref: `agendados:${d}`, categoria: "videos", prioridade: 0, titulo: `${plural(n, "vídeo agendado", "vídeos agendados")} para ${rotDia(d)}`, tela: "videos", dados: { n }, texto: "Registrados na agenda do painel." }); }
+      if (n) add({ pref: `agendados:${d}`, categoria: "videos", prioridade: 0, titulo: `${plural(n, "vídeo", "vídeos")} com status agendado ${d === h ? "hoje" : "para " + rotDia(d)}`, tela: "videos", dados: { n },
+        texto: "Status marcado na agenda do painel. O TikTok não confirma a publicação." }); }
     for (const d of [somaDias(h, -1), h]) { const n = vids.filter((v) => v.status === "postado" && v.data === d).length;
       if (n) add({ pref: `postados:${d}`, categoria: "videos", prioridade: 0, titulo: `${plural(n, "vídeo marcado", "vídeos marcados")} como postado ${rotDia(d)}`, tela: "videos", dados: { n, evento: true }, texto: "Marcados como postados no painel." }); }
     return l;
