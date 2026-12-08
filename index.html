@@ -91,8 +91,10 @@
   <div class="veu" id="veu" hidden></div>
 
   <div class="principal">
-    <div class="topo-celular"><button type="button" id="abrirMenu" aria-label="Abrir menu"><svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button><span class="assina">Meu painel</span><span id="telaNomeCel"></span></div>
+    <div class="topo-celular"><button type="button" id="abrirMenu" aria-label="Abrir menu"><svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button><span class="assina">Meu painel</span><span id="telaNomeCel"></span><button type="button" class="sino" data-sino aria-label="Avisos" aria-haspopup="dialog" aria-expanded="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg><span class="contador" hidden></span></button></div>
     <div class="faixa-demo" id="faixaDemo" hidden>Modo demonstração: dados de exemplo. Nada aqui é salvo.</div>
+    <div class="barra-sino"><button type="button" class="sino" data-sino aria-label="Avisos" aria-haspopup="dialog" aria-expanded="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg><span class="contador" hidden></span></button></div>
+    <div class="caixa-avisos" id="caixaAvisos" role="dialog" aria-label="Avisos" hidden></div>
     <main class="conteudo" id="conteudo"></main>
   </div>
 </div>

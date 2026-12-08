@@ -354,6 +354,10 @@
       async pastas() { return ok(await sb.from("ref_pastas").select("*").order("criado_em", { ascending: false })); },
       async salvarPasta(x) { const { id, nome, tipo, situacao, link_shop, comissao, videos, ideias, notas, roteiro, criado_em } = x; ok(await sb.from("ref_pastas").upsert({ id, nome, tipo, situacao, link_shop: link_shop || null, comissao: comissao === "" || comissao == null ? null : +comissao, videos: videos || [], ideias: ideias || [], notas: notas || "", roteiro: roteiro || "", criado_em, user_id: uid }, { onConflict: "id" })); },
       async apagarPasta(id) { ok(await sb.from("ref_pastas").delete().eq("id", id)); },
+      // Avisos: últimos 90 dias. Gravar ignora aviso que já existe (a chave é única por conta)
+      async notificacoes() { return ok(await sb.from("notificacoes").select("*").gte("criado_em", new Date(Date.now() - 90 * 864e5).toISOString()).order("criado_em", { ascending: false }).limit(300)); },
+      async novasNotificacoes(l) { if (!l.length) return []; return ok(await sb.from("notificacoes").upsert(l.map((x) => ({ ...x, user_id: uid })), { onConflict: "user_id,chave", ignoreDuplicates: true }).select("*")); },
+      async mudarNotificacoes(ids, p) { if (ids.length) ok(await sb.from("notificacoes").update(p).in("id", ids)); },
       // Transcrição automática: o painel pede direto à Supadata, com a chave que o aluno colou em Meu perfil.
       // (Sem chave no perfil, tenta a função "transcrever" do Supabase, para quem ligou por lá.)
       async transcrever(link, aoAndar) {
@@ -457,6 +461,9 @@
       async mudarAmostra(id, p) { Object.assign(B.amostras.find((a) => a.id === id) || {}, p); },
       async apagarAmostra(id) { B.amostras = B.amostras.filter((a) => a.id !== id); },
       async referencias() { return clone(B.refs); },
+      async notificacoes() { return clone(B.notifs || []); },
+      async novasNotificacoes(l) { B.notifs = B.notifs || []; const out = []; l.forEach((x) => { if (B.notifs.some((y) => y.chave === x.chave)) return; const n = { id: B.id++, criado_em: new Date().toISOString(), lida_em: null, arquivada_em: null, resolvida_em: null, dados: {}, ...clone(x) }; B.notifs.unshift(n); out.push(clone(n)); }); return out; },
+      async mudarNotificacoes(ids, p) { (B.notifs || []).forEach((n) => { if (ids.includes(n.id)) Object.assign(n, clone(p)); }); },
       async pastas() { return clone(B.pastas || []); },
       async salvarPasta(x) { B.pastas = B.pastas || []; const i = B.pastas.findIndex((y) => y.id === x.id); if (i > -1) B.pastas[i] = clone(x); else B.pastas.unshift(clone(x)); },
       async apagarPasta(id) { B.pastas = (B.pastas || []).filter((y) => y.id !== id); },
@@ -478,9 +485,9 @@
   const API = { ...API0,
     videos: async (i, f) => daConta(await API0.videos(i, f)).filter((v) => v.status !== "editado"),   // "editado" = pronto e ainda não agendado: conta no estoque, não na agenda
     // mexeu em vídeo: a lista dos últimos 90 dias (estoque, avisos) é buscada de novo no próximo desenho
-    novosVideos: async (l) => { S.vidsRecEm = 0; return API0.novosVideos(l.map(comConta)); },
-    mudarVideo: async (id, p) => { S.vidsRecEm = 0; return API0.mudarVideo(id, p); },
-    apagarVideo: async (id) => { S.vidsRecEm = 0; return API0.apagarVideo(id); },
+    novosVideos: async (l) => { S.vidsRecEm = 0; S.syncEm = 0; return API0.novosVideos(l.map(comConta)); },
+    mudarVideo: async (id, p) => { S.vidsRecEm = 0; S.syncEm = 0; return API0.mudarVideo(id, p); },
+    apagarVideo: async (id) => { S.vidsRecEm = 0; S.syncEm = 0; return API0.apagarVideo(id); },
     amostras: async () => daConta(await API0.amostras()),
     novaAmostra: async (a) => API0.novaAmostra(comConta(a))
   };
@@ -704,6 +711,216 @@
     return `<div class="card avisos-card"><div class="card-topo"><h2>Avisos</h2><span class="sub">estoque de vídeos, comissão e testes</span><span class="espaco"></span>${com.length ? '<button class="link" type="button" data-acao="com-visto">Já vi as comissões</button>' : ""}</div><ul class="lista-foco">${itens.join("")}</ul></div>`;
   }
 
+  /* =============================================================
+     AVISOS (Fase 1): o que já era calculado vira aviso guardado na conta, com histórico e status de leitura.
+     Mesmas regras de antes (calcAvisos, mudancasComissao, foco, amostras, extrato). Um aviso por situação:
+     a chave é única por conta; quando a situação acaba, o aviso é marcado como resolvido sozinho.
+     ============================================================= */
+  const CAT_AV = {
+    estoque: { nome: "Estoque de vídeos", ic: '<path d="M7 4.5v15l12-7.5z"/>' },
+    comissao: { nome: "Comissão", ic: '<path d="M19 5L5 19M7.5 9a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM16.5 18a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z"/>' },
+    oportunidade: { nome: "Oportunidades", ic: '<path d="M3 17l6-6 4 4 8-8M15 7h6v6"/>' },
+    videos: { nome: "Vídeos", ic: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5v5l4.5-2.5z"/>' },
+    falha: { nome: "Falhas", ic: '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/>' },
+    rotina: { nome: "Rotina", ic: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>' }
+  };
+  const ORDEM_CAT = ["falha", "estoque", "comissao", "oportunidade", "rotina", "videos"];
+  const icAv = (c) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${(CAT_AV[c] || CAT_AV.rotina).ic}</svg>`;
+  const SINO_SVG = '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg>';
+  const avAtivo = (n) => !n.arquivada_em && !n.resolvida_em;
+  const avNaoLido = (n) => avAtivo(n) && !n.lida_em;
+  const avNaoLidos = () => (S.notifs || []).filter(avNaoLido);
+  // com vários perfis do TikTok, cada visão (perfil ou "Todos") tem os seus avisos de situação
+  const escopoAv = () => (temContas() ? `@${S.conta === "*" ? "todos" : S.conta || "principal"}|` : "");
+  const prefDe = (chave) => { const i = chave.lastIndexOf("#"); return i > 0 ? chave.slice(0, i) : chave; };
+  const quandoAv = (iso) => {
+    const d = new Date(iso), seg = (Date.now() - d) / 1000;
+    if (seg < 60) return "agora"; if (seg < 3600) return `há ${Math.floor(seg / 60)} min`; if (seg < 86400) return `há ${Math.floor(seg / 3600)} h`;
+    return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} às ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  // As situações de agora, com as regras que o painel já usa (nada novo é calculado aqui)
+  const PREF_VIDS = /^(estoque|agendados|postados):/;   // dependem da lista de vídeos recentes
+  function avisosAtuais(vidsOk) {
+    const h = hojeISO(), l = [], add = (x) => { if (vidsOk || !PREF_VIDS.test(x.pref)) l.push({ prioridade: 1, dados: {}, ...x }); };
+    const av = calcAvisos();
+    av.semVideo.forEach((g) => add({ pref: `estoque:${normNome(g.nome)}`, categoria: "estoque", prioridade: g.dura < 1 ? 2 : 1, titulo: g.nome, tela: "videos",
+      texto: `Ficando sem vídeo: ${g.texto}. Você posta em média ${num(Math.round(g.ritmo * 10) / 10)} por dia: edite ou grave mais.` }));
+    mudancasComissao().forEach((x) => { const caiu = x.agora < x.antes;
+      add({ pref: `comissao:${assinaturaCom(x)}`, categoria: "comissao", titulo: x.nome, tela: "produtos", dados: { assinatura: assinaturaCom(x) },
+        texto: `Comissão ${caiu ? "caiu" : "subiu"}: ${pct(x.antes)} → ${pct(x.agora)} nos pedidos dos últimos 5 dias.${caiu ? " Confira na Central de afiliados se a loja mudou a comissão." : ""}` }); });
+    av.testes.forEach(({ a, t }) => add(t.ped
+      ? { pref: `amostra:${a.id}:concluido`, categoria: "oportunidade", titulo: a.produto, tela: "amostras", texto: `Teste concluído: postou ${plural(t.post, "vídeo", "vídeos")} (o teste era de ${t.meta}) e vendeu ${plural(t.ped, "pedido", "pedidos")}. Decida em Amostras: escalar ou monitorar.` }
+      : { pref: `amostra:${a.id}:parar`, categoria: "rotina", titulo: a.produto, tela: "amostras", texto: `Pare de testar: postou ${plural(t.post, "vídeo", "vídeos")} (o teste era de ${t.meta}) e não vendeu nada. Mude para Pausar em Amostras.` }));
+    if (S.pedidos.length) {
+      foco(analiseProdutos()).apostas.forEach((x) => add({ pref: `oport:${x.tend}:${x.chave}`, categoria: "oportunidade", titulo: x.nome, tela: "produtos",
+        texto: `${x.tend}: ${real(x.a)} nos últimos ${S.janela} dias${x.b ? ` contra ${real(x.b)} antes` : ""}, em pelo menos 3 dias diferentes. Grave mais desse.` }));
+    }
+    S.amostras.filter((a) => a.decisao === "testando" && a.prazo_postar && a.prazo_postar < h).forEach((a) => add({ pref: `amostra:${a.id}:prazo`, categoria: "rotina", titulo: a.produto, tela: "amostras",
+      texto: `O prazo para postar venceu em ${dataBR(a.prazo_postar)}.` }));
+    // extrato do dia (o mesmo "Bom dia! Hora de subir o extrato." de antes): aparece de manhã e sai quando o extrato do dia chega
+    const subiuHoje = (S.importacoes || []).some((i) => { const d = new Date(i.importado_em); return !isNaN(d) && `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` === h; });
+    const hr = new Date().getHours();
+    if (!subiuHoje && hr >= 5) add({ pref: `extrato:${h}`, categoria: "rotina", titulo: "Hora de subir o extrato", tela: "importar", soCriarAte: 12,
+      texto: "Baixe o relatório de pedidos no app do TikTok e suba aqui: o Hoje e as sugestões do dia ficam certinhos." });
+    if (S.ultimo) { const dias = Math.round((new Date(h) - new Date(S.ultimo)) / 864e5);
+      if (dias >= 3) add({ pref: `atraso:${S.ultimo}`, categoria: "rotina", titulo: "Pedidos desatualizados", tela: "importar", texto: `Seus pedidos vão até ${dataBR(S.ultimo)}. Importe o relatório novo pra ler os últimos ${dias} dias.` }); }
+    // vídeos: agendados (status "agendado" na agenda) e marcados como postado de verdade (status "postado"); nada é presumido pelo horário
+    const vids = (S.vidsRec || []).filter((v) => v.status !== "editado"), rotDia = (d) => (d === h ? "hoje" : d === somaDias(h, 1) ? "amanhã" : d === somaDias(h, -1) ? "ontem" : dataBR(d));
+    for (let k = 0; k <= 7; k++) { const d = somaDias(h, k), n = vids.filter((v) => v.status === "agendado" && v.data === d).length;
+      if (n) add({ pref: `agendados:${d}`, categoria: "videos", prioridade: 0, titulo: `${plural(n, "vídeo agendado", "vídeos agendados")} para ${rotDia(d)}`, tela: "videos", dados: { n }, texto: "Registrados na agenda do painel." }); }
+    for (const d of [somaDias(h, -1), h]) { const n = vids.filter((v) => v.status === "postado" && v.data === d).length;
+      if (n) add({ pref: `postados:${d}`, categoria: "videos", prioridade: 0, titulo: `${plural(n, "vídeo marcado", "vídeos marcados")} como postado ${rotDia(d)}`, tela: "videos", dados: { n, evento: true }, texto: "Marcados como postados no painel." }); }
+    return l;
+  }
+
+  // Falhas: ficam registradas (se estiver sem internet, guarda aqui e manda na próxima vez)
+  const TIPOS_FALHA = { importacao: ["A importação do extrato falhou", "importar"], transcricao: ["A transcrição do vídeo falhou", "criar"], atualizacao: ["Não deu para atualizar os dados", "hoje"],
+    esgotado: ["Não deu para voltar um produto às sugestões", "produtos"], acao: ["Uma ação do painel não foi concluída", null] };
+  const chaveFila = () => "painel-falhas:" + ((S.user && S.user.id) || "anon");
+  const lerFila = () => { try { return JSON.parse(localStorage.getItem(chaveFila()) || "[]"); } catch (_) { return []; } };
+  function registrarFalha(tipo, erro) {
+    if (!S.user) return;
+    const [titulo, tela] = TIPOS_FALHA[tipo] || TIPOS_FALHA.acao, agora = new Date(), msg = String(erro && erro.message ? traduz(erro) : erro || "").slice(0, 400);
+    const n = { chave: `falha:${tipo}:${Math.floor(agora.getTime() / 6e5)}`, categoria: "falha", prioridade: 2, titulo, tela, texto: msg || "Tente de novo em alguns minutos.", dados: { evento: true }, criado_em: agora.toISOString() };
+    const fila = lerFila(); if (!fila.some((x) => x.chave === n.chave)) { fila.push(n); try { localStorage.setItem(chaveFila(), JSON.stringify(fila.slice(-20))); } catch (_) {} }
+    if (S.notifs && !S.notifs.some((x) => x.chave === n.chave)) { S.notifs.unshift({ id: -Date.now(), lida_em: null, arquivada_em: null, resolvida_em: null, ...n }); atualizarAvisosUI(); }
+    agendarSync(true);
+  }
+
+  let syncTimer = null;
+  function agendarSync(forcar) { clearTimeout(syncTimer); syncTimer = setTimeout(() => sincronizarAvisos(forcar), forcar ? 50 : 400); }
+  async function sincronizarAvisos(forcar) {
+    if (S.provisorio || !S.perfil || !S.user) return;                    // só com os números do banco
+    if (!forcar && S.syncEm && Date.now() - S.syncEm < 15000) return;
+    if (S.syncando) { S.syncDeNovo = true; return; }
+    S.syncando = true;
+    try {
+      const fila = lerFila();
+      if (fila.length) { await API.novasNotificacoes(fila); try { localStorage.removeItem(chaveFila()); } catch (_) {} }
+      await carregarRecentes(true);
+      const vidsOk = !!S.vidsRecEm;   // sem a lista de vídeos não dá para saber: não cria nem resolve avisos de vídeo
+      let lista = await API.notificacoes();
+      const h = hojeISO(), esc = escopoAv(), agora = new Date().toISOString(), hr = new Date().getHours(), vistos = new Set(comVistos());
+      const atuais = avisosAtuais(vidsOk), prefsAtuais = new Set(atuais.map((a) => esc + a.pref));
+      const ultimoDe = new Map(); lista.forEach((n) => { const pf = prefDe(n.chave); if (!ultimoDe.has(pf)) ultimoDe.set(pf, n); });   // lista vem do mais novo para o mais velho
+      const novos = [], patches = [];
+      atuais.forEach((a) => {
+        const pf = esc + a.pref, ex = ultimoDe.get(pf), base = { categoria: a.categoria, prioridade: a.prioridade, titulo: a.titulo.slice(0, 200), texto: a.texto.slice(0, 800), tela: a.tela, dados: { ...a.dados, sit: true } };
+        if (ex && !ex.resolvida_em) {
+          const p = {};
+          if (ex.titulo !== base.titulo || ex.texto !== base.texto || ex.prioridade !== base.prioridade || JSON.stringify(ex.dados || {}) !== JSON.stringify(base.dados)) Object.assign(p, base);
+          if (ex.lida_em && ((base.prioridade > (ex.prioridade || 0)) || ((a.dados.n || 0) > ((ex.dados || {}).n || 0)))) p.lida_em = null;   // piorou ou aumentou: volta a aparecer
+          if (Object.keys(p).length) patches.push([ex.id, p]);
+        } else if (ex && ex.resolvida_em && ex.chave === `${pf}#${h}`) patches.push([ex.id, { ...base, resolvida_em: null, lida_em: null }]);   // voltou no mesmo dia
+        else if (a.soCriarAte == null || hr < a.soCriarAte) {
+          const lido = a.categoria === "comissao" && vistos.has(a.dados.assinatura);   // "Já vi" deste aparelho entra como lido
+          novos.push({ chave: `${pf}#${h}`, ...base, lida_em: lido ? agora : null });
+        }
+      });
+      // situação que acabou: resolvido (falhas e "marcados como postado" são registros, nunca se resolvem)
+      lista.forEach((n) => { const pf = prefDe(n.chave);
+        if (!n.resolvida_em && (n.dados || {}).sit && !(n.dados || {}).evento && pf.startsWith(esc) && (esc || !pf.startsWith("@")) && !prefsAtuais.has(pf) && ultimoDe.get(pf) === n && (vidsOk || !PREF_VIDS.test(pf.slice(esc.length)))) {
+          if (pf.startsWith(esc + "extrato:") && hr >= 12 && pf === esc + `extrato:${h}`) return;   // extrato do dia não enviado: continua valendo à tarde
+          patches.push([n.id, { resolvida_em: agora }]); }
+        else if (n.categoria === "comissao" && !n.lida_em && vistos.has((n.dados || {}).assinatura)) patches.push([n.id, { lida_em: agora }]); });
+      if (novos.length) await API.novasNotificacoes(novos);
+      const grupos = new Map(); patches.forEach(([id, p]) => { const k = JSON.stringify(p); if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(id); });
+      for (const [k, ids] of grupos) await API.mudarNotificacoes(ids, JSON.parse(k));
+      if (novos.length || patches.length) lista = await API.notificacoes();
+      S.notifs = lista; S.semTabelaAv = false; S.syncEm = Date.now();
+      avisosNoLembrete(resumoAvisos(calcAvisos()));   // o lembrete da manhã de antes continua igual até a Fase 3
+      marcar("painel:avisos");
+    } catch (e) {
+      console.warn("avisos:", e);
+      if (/notificacoes|relation|schema cache|does not exist/i.test(String(e && (e.message || e.code)))) S.semTabelaAv = true;
+      if (!S.notifs) S.notifs = [];
+    } finally {
+      S.syncando = false; atualizarAvisosUI();
+      if (S.syncDeNovo) { S.syncDeNovo = false; agendarSync(true); }
+    }
+  }
+  async function mudarAvisos(ids, p) {
+    ids = ids.filter((id) => id > 0); if (!ids.length) return;
+    await API.mudarNotificacoes(ids, p);
+    (S.notifs || []).forEach((n) => { if (ids.includes(n.id)) Object.assign(n, p); });
+    if (p.lida_em) { const v = new Set(comVistos()), ant = v.size; (S.notifs || []).forEach((n) => { if (ids.includes(n.id) && n.categoria === "comissao" && (n.dados || {}).assinatura) v.add(n.dados.assinatura); });
+      if (v.size !== ant) try { localStorage.setItem("painel-com-visto", JSON.stringify([...v].slice(-300))); } catch (_) {} }
+    atualizarAvisosUI();
+  }
+
+  /* ---------- Sino, caixa flutuante, faixa da tela Hoje e menu ---------- */
+  function atualizarAvisosUI() {
+    const n = avNaoLidos().length, txt = n > 99 ? "99+" : String(n);
+    $$("[data-sino] .contador").forEach((c) => { c.hidden = !n; c.textContent = txt; });
+    $$("[data-sino]").forEach((b) => b.setAttribute("aria-label", n ? `Avisos: ${n} não ${n === 1 ? "lido" : "lidos"}` : "Avisos"));
+    const bm = $('#menuItens [data-tela="avisos"] .bolinha'); if (bm) { bm.hidden = !n; bm.textContent = txt; }
+    const fx = $("#faixaAvisos"); if (fx) fx.outerHTML = faixaAvisos();
+    if (!$("#caixaAvisos").hidden) desenharCaixa();
+    if (S.tela === "avisos" && !$("#app").hidden && !S.avOcupado) { const c = $("#conteudo"); if (c.querySelector(".tela-avisos")) telaAvisos(c); }
+  }
+  function itemAviso(n, compacto) {
+    const lido = !!n.lida_em, res = !!n.resolvida_em;
+    return `<li class="av-item cat-${esc(n.categoria)}${lido ? " lido" : ""}${res ? " resolvido" : ""}">
+      <span class="av-ic" title="${esc((CAT_AV[n.categoria] || {}).nome || "")}">${icAv(n.categoria)}</span>
+      <button class="av-corpo" type="button" data-acao="aviso-abrir" data-id="${n.id}"><span class="av-tit">${!lido && !res ? '<i class="av-ponto" aria-label="não lido"></i>' : ""}${esc(n.titulo)}</span><span class="av-txt">${esc(n.texto)}</span>
+        <small>${quandoAv(n.criado_em)}${n.prioridade === 2 && !res ? ' · <b class="av-urg">urgente</b>' : ""}${res ? " · resolvido" : ""}${n.arquivada_em ? " · arquivado" : ""}</small></button>
+      ${compacto ? "" : `<span class="av-acoes"><button class="link" type="button" data-acao="aviso-lida" data-id="${n.id}">${lido ? "Marcar como não lido" : "Marcar como lido"}</button><button class="link" type="button" data-acao="aviso-arquivar" data-id="${n.id}">${n.arquivada_em ? "Desarquivar" : "Arquivar"}</button></span>`}</li>`;
+  }
+  // não lidos primeiro, depois os mais importantes, depois os mais novos
+  const ordemAv = (a, b) => (!!a.lida_em - !!b.lida_em) || (b.prioridade - a.prioridade) || (ORDEM_CAT.indexOf(a.categoria) - ORDEM_CAT.indexOf(b.categoria)) || (b.criado_em > a.criado_em ? 1 : b.criado_em < a.criado_em ? -1 : 0);
+  function contagemCats(l) { const c = {}; l.forEach((n) => { c[n.categoria] = (c[n.categoria] || 0) + 1; }); return c; }
+  function faixaAvisos() {
+    if (S.notifs == null) return `<div class="card faixa-avisos" id="faixaAvisos" aria-busy="true"><div class="esq esq-linha" style="width:55%;margin:0"></div></div>`;
+    if (S.semTabelaAv) return `<div class="card faixa-avisos" id="faixaAvisos"><span class="fa-tit">${SINO_SVG}Avisos</span><span class="fa-top">Falta criar a tabela de avisos no Supabase (arquivo notificacoes.sql).</span></div>`;
+    const nl = avNaoLidos(), c = contagemCats(nl);
+    if (!nl.length) return `<div class="card faixa-avisos vazia" id="faixaAvisos"><span class="fa-tit">${SINO_SVG}Avisos</span><span class="fa-top">Tudo em dia: nenhum aviso novo.</span><button class="link" type="button" data-tela="avisos">Ver histórico</button></div>`;
+    const top = [...nl].sort(ordemAv)[0];
+    return `<div class="card faixa-avisos" id="faixaAvisos"><span class="fa-tit">${SINO_SVG}Avisos</span>
+      <span class="fa-chips">${ORDEM_CAT.filter((k) => c[k]).map((k) => `<button class="chip-av cat-${k}" type="button" data-acao="aviso-cat" data-cat="${k}">${icAv(k)}${esc(CAT_AV[k].nome)} <b>${c[k]}</b></button>`).join("")}</span>
+      <button class="fa-top" type="button" data-acao="aviso-abrir" data-id="${top.id}" title="${esc(top.texto)}"><b>${esc(top.titulo)}</b> ${esc(top.texto)}</button>
+      <button class="link" type="button" data-tela="avisos">Ver todos (${nl.length})</button></div>`;
+  }
+  function desenharCaixa() {
+    const box = $("#caixaAvisos"), cat = S.caixaCat || "", base = (S.notifs || []).filter(avAtivo), l = base.filter((n) => !cat || n.categoria === cat).sort(ordemAv).slice(0, 8), c = contagemCats(base.filter((n) => !n.lida_em));
+    box.innerHTML = `<div class="cx-topo"><b>Avisos</b><span class="espaco"></span>${avNaoLidos().length ? '<button class="link" type="button" data-acao="aviso-todas-lidas">Marcar todas como lidas</button>' : ""}</div>
+      <div class="cx-chips"><button type="button" class="chip-av${cat ? "" : " on"}" data-acao="caixa-cat" data-cat="">Todas</button>${ORDEM_CAT.filter((k) => base.some((n) => n.categoria === k)).map((k) => `<button type="button" class="chip-av cat-${k}${cat === k ? " on" : ""}" data-acao="caixa-cat" data-cat="${k}">${esc(CAT_AV[k].nome)}${c[k] ? ` <b>${c[k]}</b>` : ""}</button>`).join("")}</div>
+      ${S.notifs == null ? '<p class="vazio">Carregando...</p>' : S.semTabelaAv ? '<p class="vazio">Falta criar a tabela de avisos no Supabase (arquivo notificacoes.sql).</p>' : l.length ? `<ul class="av-lista">${l.map((n) => itemAviso(n, true)).join("")}</ul>` : '<p class="vazio">Nenhum aviso agora.</p>'}
+      <div class="cx-rodape"><button class="link" type="button" data-tela="avisos">Abrir a central de avisos</button></div>`;
+  }
+  const ehCelular = () => window.matchMedia && matchMedia("(max-width: 900px)").matches;
+  function abrirCaixa(abrir) {
+    const box = $("#caixaAvisos"), vai = abrir == null ? box.hidden : abrir;
+    if (vai && ehCelular()) { irPara("avisos"); return; }   // no celular o sino abre a central inteira
+    box.hidden = !vai; $$("[data-sino]").forEach((b) => b.setAttribute("aria-expanded", String(vai)));
+    if (vai) { const s = $(".barra-sino [data-sino]"); if (s) box.style.top = Math.round(s.getBoundingClientRect().bottom + 10) + "px"; desenharCaixa(); agendarSync(); }
+  }
+  document.addEventListener("click", (e) => {
+    const sino = e.target.closest("[data-sino]");
+    if (sino) { abrirCaixa(); return; }
+    const box = $("#caixaAvisos"); if (!box.hidden && (!box.contains(e.target) || e.target.closest('[data-tela],[data-acao="aviso-abrir"]'))) abrirCaixa(false);
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#caixaAvisos").hidden) { abrirCaixa(false); const s = $(".barra-sino [data-sino]"); if (s) s.focus(); } });
+
+  /* ---------- Central de avisos (tela) ---------- */
+  async function telaAvisos(el) {
+    if (S.notifs == null) agendarSync(true);
+    const aba = S.avAba || "nao", cat = S.avCat || "", todos = S.notifs || [];
+    const daAba = todos.filter((n) => (aba === "nao" ? avNaoLido(n) : aba === "arq" ? !!n.arquivada_em : !n.arquivada_em));
+    const l = daAba.filter((n) => !cat || n.categoria === cat), c = contagemCats(daAba), nNao = avNaoLidos().length;
+    const porDia = new Map(); l.forEach((n) => { const d = new Date(n.criado_em), k = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; if (!porDia.has(k)) porDia.set(k, []); porDia.get(k).push(n); });
+    const rotDia = (k) => (k === hojeISO() ? "Hoje" : k === somaDias(hojeISO(), -1) ? "Ontem" : dataBR(k));
+    el.innerHTML = `<div class="tela-avisos"><div class="cabeca"><div><h1>Avisos</h1><p>Estoque de vídeos, comissão, oportunidades, rotina, vídeos e falhas. Histórico dos últimos 90 dias.</p></div>
+        ${nNao ? '<button class="btn sec pequeno" type="button" data-acao="aviso-todas-lidas">Marcar todas como lidas</button>' : ""}</div>
+      ${S.semTabelaAv ? `<div class="aviso"><span><b>Falta criar a tabela de avisos.</b> No Supabase, abra SQL Editor > New query, cole o arquivo notificacoes.sql e clique em Run.</span></div>` : ""}
+      <div class="card">
+        <div class="av-abas" role="tablist">${[["nao", `Não lidos${nNao ? ` (${nNao})` : ""}`], ["todas", "Todos"], ["arq", "Arquivados"]].map(([k, t]) => `<button type="button" role="tab" aria-selected="${aba === k}" data-acao="aviso-aba" data-v="${k}">${t}</button>`).join("")}</div>
+        <div class="cx-chips"><button type="button" class="chip-av${cat ? "" : " on"}" data-acao="aviso-filtro" data-cat="">Todas as categorias</button>${ORDEM_CAT.map((k) => `<button type="button" class="chip-av cat-${k}${cat === k ? " on" : ""}" data-acao="aviso-filtro" data-cat="${k}">${icAv(k)}${esc(CAT_AV[k].nome)}${c[k] ? ` <b>${c[k]}</b>` : ""}</button>`).join("")}</div>
+        ${S.notifs == null ? '<p class="vazio">Carregando os avisos...</p>' : l.length ? [...porDia].map(([k, ns]) => `<h3 class="av-dia">${rotDia(k)}</h3><ul class="av-lista">${ns.map((n) => itemAviso(n)).join("")}</ul>`).join("")
+          : `<p class="vazio">${aba === "nao" ? "Nenhum aviso não lido. Tudo em dia." : aba === "arq" ? "Nada arquivado." : "Nenhum aviso nos últimos 90 dias."}</p>`}
+      </div></div>`;
+  }
+
   // Mês escolhido contra o mesmo pedaço do mês anterior (dia 1 a N contra dia 1 a N)
   function periodo(mes) {
     const D = diasNoMes(mes), ultimoNoMes = S.ultimo && S.ultimo.slice(0, 7) === mes ? S.ultimo : null;
@@ -732,7 +949,7 @@
       const desde = S.produtos[pid].esgotado_em; if (!desde) continue;
       const venda = S.pedidos.find((p) => p.produto_id === pid && valido(p) && p.dia > desde);
       if (!venda) continue;
-      try { await API.salvarProduto({ produto_id: pid, esgotado_em: null }); S.produtos[pid].esgotado_em = null; voltaram.push(venda.nome); } catch (e) { console.warn(e); }
+      try { await API.salvarProduto({ produto_id: pid, esgotado_em: null }); S.produtos[pid].esgotado_em = null; voltaram.push(venda.nome); } catch (e) { console.warn(e); registrarFalha("esgotado", e); }
     }
     const msg = voltaram.length ? `${voltaram.length === 1 ? voltaram[0] + " voltou" : voltaram.length + " produtos voltaram"} a vender e ${voltaram.length === 1 ? "voltou" : "voltaram"} para as sugestões.` : "";
     if (msg && !calado) toast(msg);
@@ -928,14 +1145,15 @@
     amostras: '<path d="M4 7l2 2 3-3M4 14l2 2 3-3M12 8h8M12 15h8M12 20h8"/>',
     criar: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
     referencias: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M8 13h8"/>',
-    importar: '<path d="M12 15V3M7 8l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>'
+    importar: '<path d="M12 15V3M7 8l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>',
+    avisos: '<path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>'
   };
-  const TELAS = [["hoje", "Hoje"], ["resultados", "Resultados"], ["pedidos", "Pedidos"], ["produtos", "Produtos"], ["videos", "Vídeos"], ["criar", "Criar"], ["referencias", "Referências"], ["amostras", "Amostras"], ["importar", "Importar"]];
+  const TELAS = [["hoje", "Hoje"], ["avisos", "Avisos"], ["resultados", "Resultados"], ["pedidos", "Pedidos"], ["produtos", "Produtos"], ["videos", "Vídeos"], ["criar", "Criar"], ["referencias", "Referências"], ["amostras", "Amostras"], ["importar", "Importar"]];
   const NOMES = Object.fromEntries([...TELAS, ["perfil", "Meu perfil"]]);
 
   function montarMenu() {
     const atrasadas = S.amostras.filter((a) => a.decisao === "testando" && a.prazo_postar && a.prazo_postar < hojeISO()).length;
-    $("#menuItens").innerHTML = TELAS.map(([id, nome]) => `<button class="menu-item" type="button" data-tela="${id}" data-dica="${nome}"${S.tela === id ? ' aria-current="page"' : ""}><svg class="i" viewBox="0 0 24 24">${ICONES[id]}</svg><span class="rotulo">${nome}</span>${id === "amostras" && atrasadas ? `<span class="bolinha" title="amostras com prazo vencido">${atrasadas}</span>` : ""}</button>`).join("");
+    $("#menuItens").innerHTML = TELAS.map(([id, nome]) => `<button class="menu-item" type="button" data-tela="${id}" data-dica="${nome}"${S.tela === id ? ' aria-current="page"' : ""}><svg class="i" viewBox="0 0 24 24">${ICONES[id]}</svg><span class="rotulo">${nome}</span>${id === "amostras" && atrasadas ? `<span class="bolinha" title="amostras com prazo vencido">${atrasadas}</span>` : ""}${id === "avisos" ? `<span class="bolinha" title="avisos não lidos"${avNaoLidos().length ? "" : " hidden"}>${Math.min(avNaoLidos().length, 99)}</span>` : ""}</button>`).join("");
     $$('.menu-rodape [data-tela]').forEach((b) => b.toggleAttribute("aria-current", S.tela === b.dataset.tela));
     $$(".assina").forEach((el) => { el.textContent = (S.perfil.nome || "").trim() || "Meu painel"; });
     const nomeQuem = (S.perfil.nome || "").trim() || (S.user && S.user.email) || "", arroba = (S.perfil.tiktok || "").trim();
@@ -957,6 +1175,7 @@
     if (tela === "criar" || tela === "referencias") { if (!S.secOk) el.innerHTML = '<p class="vazio">Carregando...</p>'; await carregarSecundarios(); if (S.tela !== tela) return; }
     try { await DESENHOS[tela](el); } catch (e) { console.error(e); el.innerHTML = `<div class="aviso">Não consegui abrir esta tela: ${esc(traduz(e))}</div>`; }
     if (manterRolagem) { el.style.minHeight = ""; window.scrollTo(0, y); }
+    agendarSync();
   }
   const semDados = () => `<div class="card"><div class="card-topo"><h2>Comece importando seus pedidos</h2></div><p class="vazio">Ainda não tem nenhum pedido aqui. Exporte o relatório de pedidos de afiliado do TikTok Shop e suba na aba Importar.</p><button class="btn" type="button" data-tela="importar">Importar agora</button></div>`;
   /* ---------- App no celular e lembrete da manhã ---------- */
@@ -1097,7 +1316,7 @@
     const hoje = hojeISO(), d = new Date(), nome = (S.perfil.apelido || "").trim() || (S.perfil.nome || "").split(" ")[0];
     const saud = d.getHours() < 12 ? "Bom dia" : d.getHours() < 18 ? "Boa tarde" : "Boa noite";
     const cab = `<div class="cabeca"><div><h1>${saud}${nome ? ", <em>" + esc(nome) + "</em>" : ""}.</h1><p>${SEMANA[d.getDay()]}, ${d.getDate()} de ${MESES[d.getMonth()]}. ${S.ultimo ? `Pedidos lidos até ${dataBR(S.ultimo)}.` : ""}${temContas() ? ` <span class="selo novo">${verTodos() ? "Todos os perfis" : esc(nomeConta(S.conta))}</span>` : ""}</p></div></div>`;
-    if (!S.pedidos.length) { telaComecando(el, cab + cardAvisos()); return; }
+    if (!S.pedidos.length) { telaComecando(el, cab + faixaAvisos()); return; }
     const ref = S.ultimo, antes = somaDias(ref, -1);
     const tRef = somar(entre(ref, ref)), tAntes = somar(entre(antes, antes));
     const per = periodo(ref.slice(0, 7)), tMes = somar(entre(per.ini, per.fim)), tAnt = somar(entre(per.iniAnt, per.fimAnt));
@@ -1113,11 +1332,11 @@
         <div class="card kpi">${ic("comissao")}<p class="rot">Comissão no mês</p><div class="val">${real(tMes.c)}</div>${selo(tMes.c, tAnt.c)}<small>${pct(tMes.g ? tMes.c / tMes.g * 100 : 0)} das vendas · ${real(tMes.liq)} já liquidada</small></div>
         <div class="card kpi">${kVid}</div>
       </div>`;
-    const topo = cab + (lembreteManha() || avisoImport()) + cartaoInstalar() + cardAvisos();
+    const topo = cab, FAIXA = faixaAvisos() + cartaoInstalar();   // os avisos viraram a faixa e a central
     // Abertura: os 4 indicadores aparecem primeiro; gráficos e análises entram logo depois
     if (S.hojeEmEtapas) {
       S.hojeEmEtapas = false;
-      el.innerHTML = `<div class="hoje hoje-${mod}">` + topo + KPIS + esqueletoResto() + "</div>"; marcar("painel:indicadores");
+      el.innerHTML = `<div class="hoje hoje-${mod}">` + topo + KPIS + FAIXA + esqueletoResto() + "</div>"; marcar("painel:indicadores");
       await new Promise((r) => { requestAnimationFrame(() => setTimeout(r, 0)); setTimeout(r, 50); });   // deixa os indicadores aparecerem (em aba escondida não há quadro: segue em 50 ms)
       if (S.tela !== "hoje" || S.vezHoje !== vez) return;
     }
@@ -1160,10 +1379,10 @@
     // cada modelo organiza as mesmas peças do seu jeito
     const ESTRAT = cardEstrategia();
     const COMPOSICAO = {
-      minimal: [KPIS, `<div class="grade g21">${GRAF}${CAT}</div>`, FOCO, `<div class="grade g2">${META}${CANAL}</div>`, PLANO, ESTRAT],
-      editorial: [KPIS, `<div class="grade g21 meta-destaque">${META}${CANAL}</div>`, FOCO, `<div class="grade g21">${GRAF}${CAT}</div>`, PLANO, ESTRAT],
-      glass: [KPIS, `<div class="grade g21">${GRAF}${CAT}</div>`, FOCO, `<div class="grade g2">${META}${CANAL}</div>`, PLANO, ESTRAT],
-      neon: [KPIS, `<div class="grade g21">${GRAF}${CAT}</div>`, `<div class="grade g12 meta-neon">${META}${CANAL}</div>`, FOCO, PLANO, ESTRAT]
+      minimal: [KPIS, FAIXA, `<div class="grade g21">${GRAF}${CAT}</div>`, FOCO, `<div class="grade g2">${META}${CANAL}</div>`, PLANO, ESTRAT],
+      editorial: [KPIS, FAIXA, `<div class="grade g21 meta-destaque">${META}${CANAL}</div>`, FOCO, `<div class="grade g21">${GRAF}${CAT}</div>`, PLANO, ESTRAT],
+      glass: [KPIS, FAIXA, `<div class="grade g21">${GRAF}${CAT}</div>`, FOCO, `<div class="grade g2">${META}${CANAL}</div>`, PLANO, ESTRAT],
+      neon: [KPIS, FAIXA, `<div class="grade g21">${GRAF}${CAT}</div>`, `<div class="grade g12 meta-neon">${META}${CANAL}</div>`, FOCO, PLANO, ESTRAT]
     };
     el.innerHTML = `<div class="hoje hoje-${mod}">` + topo + (COMPOSICAO[mod] || COMPOSICAO.minimal).join("") + "</div>";
     const evr = $("#estratVer"); if (evr) evr.addEventListener("change", () => { S.estratVer = +evr.value || 0; irPara("hoje", true); });
@@ -1632,9 +1851,9 @@
       reprocessar(); S.mes = (S.ultimo || hojeISO()).slice(0, 7);
       const voltaram = await conferirEsgotados(true);
       toast(`${temContas() ? nomeConta(contaImp) + ": " : "Pronto: "}${plural(novas, "pedido novo", "pedidos novos")} e ${plural(lista.length - novas, "atualizado", "atualizados")}.${semData ? ` ${semData} linhas sem data ficaram de fora.` : ""}${voltaram ? " " + voltaram : ""}`);
-      const nCom = comissaoNova().length; if (nCom) setTimeout(() => toast(`A comissão mudou em ${plural(nCom, "produto", "produtos")}. Veja em Avisos, na tela Hoje.`), 3500);
+      const nCom = comissaoNova().length; if (nCom) setTimeout(() => toast(`A comissão mudou em ${plural(nCom, "produto", "produtos")}. Veja no sino de avisos.`), 3500);
       irPara("hoje");
-    } catch (e) { console.error(e); diz(traduz(e)); toast(traduz(e), true); }
+    } catch (e) { console.error(e); diz(traduz(e)); toast(traduz(e), true); registrarFalha("importacao", e); }
   }
 
   /* ---------- PERFIL ---------- */
@@ -2144,7 +2363,7 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
     } finally { botao.disabled = false; botao.textContent = "Gerar com o Claude"; }
   }
 
-  const DESENHOS = { pedidos: telaPedidos, criar: telaCriar, referencias: telaPastas, hoje: telaHoje, resultados: telaResultados, produtos: telaProdutos, videos: telaVideos, amostras: telaAmostras, importar: telaImportar, perfil: telaPerfil };
+  const DESENHOS = { pedidos: telaPedidos, criar: telaCriar, referencias: telaPastas, hoje: telaHoje, resultados: telaResultados, produtos: telaProdutos, videos: telaVideos, amostras: telaAmostras, importar: telaImportar, perfil: telaPerfil, avisos: telaAvisos };
 
   /* =============================================================
      CLIQUES (um ouvinte só para o painel)
@@ -2196,7 +2415,7 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
           const v = x.videos.find((y) => y.id === t.dataset.v); if (!v || !API.transcrever) return;
           t.disabled = true; toast("Ouvindo o vídeo. Leva até 3 minutos, pode deixar a aba aberta.");
           const res = await API.transcrever(v.link, (seg) => { t.textContent = `Ouvindo... ${seg}s`; });
-          if (res && res.texto) { v.texto = String(res.texto).slice(0, 6000); await salvarPastaAtual(x, "Texto pronto."); } else toast((res && res.erro) || "Não deu para transcrever.", true);
+          if (res && res.texto) { v.texto = String(res.texto).slice(0, 6000); await salvarPastaAtual(x, "Texto pronto."); } else { toast((res && res.erro) || "Não deu para transcrever.", true); registrarFalha("transcricao", (res && res.erro) || ""); }
           irPara("referencias", true);
         }
         else if (a === "pi-apagar") { x.ideias = x.ideias.filter((i) => i.id !== t.dataset.v); if (await salvarPastaAtual(x)) irPara("referencias", true); }
@@ -2232,7 +2451,7 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
           t.disabled = true; const rot = t.textContent; toast("Ouvindo o vídeo. Leva até 3 minutos, pode deixar a aba aberta.");
           const res = await API.transcrever(r.link, (seg) => { t.textContent = `Ouvindo... ${seg}s`; });
           if (res && res.texto) { r.texto = String(res.texto).slice(0, 6000); await API.salvarReferencia(r); toast("Texto pronto. Confira e clique em Copiar o pedido."); }
-          else { t.disabled = false; t.textContent = rot; toast((res && res.erro) || "Não deu para transcrever.", true); }
+          else { t.disabled = false; t.textContent = rot; toast((res && res.erro) || "Não deu para transcrever.", true); registrarFalha("transcricao", (res && res.erro) || ""); }
           irPara("criar", true); return;
         }
         if (a === "transcrever") {
@@ -2291,6 +2510,17 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
         irPara(S.tela);
       } else if (a === "apagar-video") {
         await API.apagarVideo(id); S.videosHoje = S.videosHoje.filter((x) => x.id !== id); irPara(S.tela);
+      } else if (a === "aviso-abrir") {
+        const n = (S.notifs || []).find((x) => x.id === id); if (!n) return;
+        if (!n.lida_em) await mudarAvisos([id], { lida_em: new Date().toISOString() });
+        if (n.tela && DESENHOS[n.tela]) irPara(n.tela);
+      } else if (a === "aviso-lida") { const n = (S.notifs || []).find((x) => x.id === id); if (n) await mudarAvisos([id], { lida_em: n.lida_em ? null : new Date().toISOString() });
+      } else if (a === "aviso-arquivar") { const n = (S.notifs || []).find((x) => x.id === id); if (n) await mudarAvisos([id], n.arquivada_em ? { arquivada_em: null } : { arquivada_em: new Date().toISOString(), lida_em: n.lida_em || new Date().toISOString() });
+      } else if (a === "aviso-todas-lidas") { await mudarAvisos(avNaoLidos().map((n) => n.id), { lida_em: new Date().toISOString() });
+      } else if (a === "aviso-aba") { S.avAba = t.dataset.v; telaAvisos($("#conteudo"));
+      } else if (a === "aviso-filtro") { S.avCat = t.dataset.cat; telaAvisos($("#conteudo"));
+      } else if (a === "aviso-cat") { S.avAba = "nao"; S.avCat = t.dataset.cat; irPara("avisos");
+      } else if (a === "caixa-cat") { S.caixaCat = t.dataset.cat; desenharCaixa();
       } else if (a === "com-visto") {
         const v = new Set(comVistos()); mudancasComissao().forEach((x) => v.add(assinaturaCom(x)));
         try { localStorage.setItem("painel-com-visto", JSON.stringify([...v].slice(-300))); } catch (_) {}
@@ -2303,7 +2533,7 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
       } else if (a === "apagar-amostra") {
         await API.apagarAmostra(id); S.amostras = S.amostras.filter((x) => x.id !== id); montarMenu(); irPara("amostras");
       }
-    } catch (er) { console.error(er); toast(traduz(er), true); }
+    } catch (er) { console.error(er); toast(traduz(er), true); if (!/^aviso-|^caixa-/.test(a)) registrarFalha("acao", er); }
   });
   document.addEventListener("change", async (e) => {
     const t = e.target; if (!t.dataset || !t.dataset.acao) return;
@@ -2431,7 +2661,7 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
     S.provisorio = false; seloAtualizando(null); $("#app").hidden = true; $("#conteudo").innerHTML = "";
     await apagarDadosGuardados();
     try { await API.sair(); } catch (e) { console.warn(e); }
-    S.user = null; S.perfil = null;
+    S.user = null; S.perfil = null; S.notifs = null;
     if (DEMO) { mostrarEntrada(); return; }
     location.replace(location.pathname);
   });
@@ -2453,12 +2683,14 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
     try { await carregarTudo(guardado ? guardado.d.brutos.length : 0); }
     catch (e) {
       console.error(e);
+      registrarFalha("atualizacao", e);
       if (S.provisorio) { seloAtualizando(guardado.em, traduz(e)); return; }   // continua mostrando a última leitura, avisando que não atualizou
       $("#conteudo").innerHTML = `<div class="aviso">Não consegui carregar seus dados: ${esc(traduz(e))}</div>`; return;
     }
     const eraProvisorio = S.provisorio;
     S.provisorio = false; seloAtualizando(null);
     await irPara(S.tela, eraProvisorio); S.hojeEmEtapas = false; marcar("painel:dados-completos");
+    agendarSync(true);   // avisos: depois dos números, sem segurar a tela
     carregarSecundarios(true);   // referências e pastas, sem segurar a tela
   }
   // Selo "atualizando" enquanto a tela mostra a cópia guardada (ou o aviso de que não deu para atualizar)
