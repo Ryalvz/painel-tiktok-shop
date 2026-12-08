@@ -298,15 +298,33 @@
       async sair() { await sb.auth.signOut(); uid = null; },
       async perfil() { return ok(await sb.from("perfis").select("*").eq("user_id", uid).maybeSingle()); },
       async salvarPerfil(p) { ok(await sb.from("perfis").upsert({ ...p, user_id: uid }, { onConflict: "user_id" })); },
-      async pedidos() {
-        const todos = [], passo = 1000; let semConta = false;
-        for (let i = 0; i < 200000; i += passo) {
-          let lote;
-          try { lote = ok(await sb.from("pedidos").select("pedido_id,sku_id,produto_id,produto,loja,itens,reembolsados,status,tipo_conteudo,conteudo_id,gmv,comissao_est,comissao_real,data,liquidado_em" + (semConta ? "" : ",conta")).order("data", { ascending: true }).order("pedido_id").range(i, i + passo - 1)); }
-          catch (e) { if (!semConta && /conta/i.test(String(e && e.message))) { semConta = true; i -= passo; continue; } throw e; }
-          todos.push(...lote); if (lote.length < passo) break;
-        }
-        return todos;
+      // Todo o histórico, de 1000 em 1000 (limite do Supabase), com as páginas pedidas AO MESMO TEMPO:
+      // a 1ª ida já traz o total (e, se a última visita disse quantos eram, já pede todas as páginas juntas).
+      // Ordem fixa por data, pedido e SKU, para nenhuma linha pular ou repetir entre as páginas.
+      async pedidos(estimado = 0) {
+        const passo = 1000, limite = 200000;
+        const buscar = async (semConta) => {
+          const cols = "pedido_id,sku_id,produto_id,produto,loja,itens,reembolsados,status,tipo_conteudo,conteudo_id,gmv,comissao_est,comissao_real,data,liquidado_em" + (semConta ? "" : ",conta");
+          const pag = async (i, contar) => {
+            const r = await sb.from("pedidos").select(cols, contar ? { count: "exact" } : undefined).order("data", { ascending: true }).order("pedido_id").order("sku_id").range(i, i + passo - 1);
+            if (r.error) throw r.error; return r;
+          };
+          const n0 = Math.max(1, Math.min(limite / passo, Math.ceil((+estimado || 0) / passo)));
+          const prim = await Promise.all(Array.from({ length: n0 }, (_, k) => pag(k * passo, k === 0)));
+          const lotes = prim.map((r) => r.data || []);
+          let feitas = n0;
+          const total = prim[0].count;
+          if (total != null && total > feitas * passo) {
+            const falta = Math.min(Math.ceil(total / passo), limite / passo) - feitas;
+            const resto = await Promise.all(Array.from({ length: falta }, (_, k) => pag((feitas + k) * passo)));
+            resto.forEach((r) => lotes.push(r.data || [])); feitas += falta;
+          }
+          // segurança: se entrou pedido no meio (ou o total não veio), segue até achar uma página incompleta
+          while (lotes[lotes.length - 1].length === passo && feitas * passo < limite) { lotes.push((await pag(feitas * passo)).data || []); feitas++; }
+          return lotes.flat();
+        };
+        try { return await buscar(false); }
+        catch (e) { if (/conta/i.test(String(e && e.message))) return await buscar(true); throw e; }
       },
       async statusExistentes(ids) {
         const m = new Map();
@@ -459,14 +477,17 @@
   const nomeConta = (id) => (id ? ((contas().find((c) => c.id === id) || {}).nome || id) : ((S.perfil && (S.perfil.tiktok || "").trim()) || "Perfil principal"));
   const API = { ...API0,
     videos: async (i, f) => daConta(await API0.videos(i, f)).filter((v) => v.status !== "editado"),   // "editado" = pronto e ainda não agendado: conta no estoque, não na agenda
-    novosVideos: async (l) => API0.novosVideos(l.map(comConta)),
+    // mexeu em vídeo: a lista dos últimos 90 dias (estoque, avisos) é buscada de novo no próximo desenho
+    novosVideos: async (l) => { S.vidsRecEm = 0; return API0.novosVideos(l.map(comConta)); },
+    mudarVideo: async (id, p) => { S.vidsRecEm = 0; return API0.mudarVideo(id, p); },
+    apagarVideo: async (id) => { S.vidsRecEm = 0; return API0.apagarVideo(id); },
     amostras: async () => daConta(await API0.amostras()),
     novaAmostra: async (a) => API0.novaAmostra(comConta(a))
   };
   const chaveConta = () => "painel-perfil-tiktok:" + ((S.user && S.user.id) || "anon");
   function lerConta() { if (!temContas()) return ""; let v = null; try { v = localStorage.getItem(chaveConta()); } catch (_) {} return v === "*" || v === "" || contas().some((c) => c.id === v) ? v : "*"; }
   async function trocarConta(v) {
-    S.conta = v; try { localStorage.setItem(chaveConta(), v); } catch (_) {}
+    S.conta = v; S.vidsRecEm = 0; try { localStorage.setItem(chaveConta(), v); } catch (_) {}
     reprocessar(); S.mes = (S.ultimo || hojeISO()).slice(0, 7);
     [S.amostras, S.videosHoje] = await Promise.all([API.amostras(), API.videos(hojeISO(), hojeISO())]);
     montarMenu(); irPara(S.tela);
@@ -499,27 +520,78 @@
     S.pedidos = (temContas() && S.conta !== "*" ? S.brutos.filter((p) => (p.conta || "") === (S.conta || "")) : S.brutos).map(enriquecer);
     S.ultimo = S.pedidos.length ? S.pedidos[S.pedidos.length - 1].dia : "";
   }
-  async function carregarTudo() {
-    const [perfil, brutos, produtos, importacoes, amostras] = await Promise.all([API.perfil(), API.pedidos(), API.produtos(), API.importacoes(), API0.amostras()]);
-    S.perfil = perfil || { nome: "", meta_videos: 15 };
-    // Primeiro login: o perfil que o aluno preencheu no guia (config.js) entra sozinho
-    const ini = CFG.PERFIL_INICIAL;
-    if (!DEMO && ini && typeof ini === "object" && !(S.perfil.nome || "").trim()) {
-      const ok = {}; ["nome", "apelido", "tiktok", "meta_gmv", "meta_videos", "estilo", "cor", "divisao", "max_produto"].forEach((k) => { if (ini[k] !== undefined && ini[k] !== null && ini[k] !== "") ok[k] = ini[k]; });
-      if (Object.keys(ok).length) { try { await API.salvarPerfil(ok); Object.assign(S.perfil, ok); } catch (_) {} }
-    }
+  // Monta o estado a partir dos dados (os do banco ou, enquanto eles chegam, os guardados da última visita)
+  function aplicarDados(d) {
+    S.perfil = d.perfil || { nome: "", meta_videos: 15 };
     aplicarAparencia(S.perfil.estilo, S.perfil.cor, S.perfil.cor_custom);
     aplicarMenuRecolhido(lerMenuRecolhido());
-    S.conta = lerConta(); S.amostras = daConta(amostras);
-    S.brutos = brutos; S.importacoes = importacoes;
-    S.produtos = {}; produtos.forEach((p) => { S.produtos[p.produto_id] = p; });
+    S.conta = lerConta(); S.amostras = daConta(d.amostras || []);
+    S.brutos = d.brutos || []; S.importacoes = d.importacoes || [];
+    S.produtos = {}; (d.produtos || []).forEach((p) => { S.produtos[p.produto_id] = p; });
     reprocessar();
-    await conferirEsgotados();
-    S.mes = (S.ultimo || hojeISO()).slice(0, 7);
-    S.videosHoje = await API.videos(hojeISO(), hojeISO());
-    try { S.refs = await API.referencias(); } catch (_) { S.refs = []; }
-    try { S.pastas = await API.pastas(); S.semPastas = false; } catch (_) { S.pastas = []; S.semPastas = true; }   // sem a tabela: a aba avisa pra atualizar o banco
+    const mes = (S.ultimo || hojeISO()).slice(0, 7);
+    if (!S.mes || S.mes === S.mesAuto) S.mes = mes;   // não desfaz o mês que a pessoa escolheu enquanto atualizava
+    S.mesAuto = mes;
+    if (d.vids) { S.vidsRec = daConta(d.vids); S.videosHoje = videosDoDia(S.vidsRec, hojeISO()); }
   }
+  // Os vídeos de um dia saem da lista dos 90 dias (mesmo filtro e ordem de API.videos)
+  const videosDoDia = (l, dia) => (l || []).filter((v) => v.data === dia && v.status !== "editado");
+  // Tudo o que a abertura precisa, ao mesmo tempo. Referências e pastas ficam para depois (só servem em Criar e Referências).
+  async function carregarTudo(estimado) {
+    const h = hojeISO();
+    const [perfil, brutos, produtos, importacoes, amostras, vids] = await Promise.all([API.perfil(), API.pedidos(estimado), API.produtos(), API.importacoes(), API0.amostras(),
+      API0.videos(somaDias(h, -90), somaDias(h, 30)).catch(() => null)]);
+    const d = { perfil: perfil || { nome: "", meta_videos: 15 }, brutos, produtos, importacoes, amostras, vids };
+    // Primeiro login: o perfil que o aluno preencheu no guia (config.js) entra sozinho
+    const ini = CFG.PERFIL_INICIAL;
+    if (!DEMO && ini && typeof ini === "object" && !(d.perfil.nome || "").trim()) {
+      const ok = {}; ["nome", "apelido", "tiktok", "meta_gmv", "meta_videos", "estilo", "cor", "divisao", "max_produto"].forEach((k) => { if (ini[k] !== undefined && ini[k] !== null && ini[k] !== "") ok[k] = ini[k]; });
+      if (Object.keys(ok).length) { try { await API.salvarPerfil(ok); Object.assign(d.perfil, ok); } catch (_) {} }
+    }
+    aplicarDados(d);
+    if (vids) S.vidsRecEm = Date.now();
+    else { S.vidsRec = S.vidsRec || []; S.vidsRecEm = 0; S.videosHoje = await API.videos(h, h); }
+    await conferirEsgotados();
+    guardarDados(d);
+  }
+  // Referências e pastas: em segundo plano depois da abertura (ou na hora, se a pessoa abrir Criar/Referências antes)
+  function carregarSecundarios(forcar) {
+    if (!S.secP || forcar) S.secP = (async () => {
+      const [refs, pastas] = await Promise.all([API.referencias().catch(() => null), API.pastas().catch(() => null)]);
+      S.refs = refs || [];
+      if (pastas) { S.pastas = pastas; S.semPastas = false; } else { S.pastas = []; S.semPastas = true; }   // sem a tabela: a aba avisa pra atualizar o banco
+      S.secOk = true;
+    })();
+    return S.secP;
+  }
+
+  /* ---------- CÓPIA NO APARELHO: a última leitura fica guardada para a próxima abertura mostrar os números na hora ----------
+     Só neste navegador, por usuário; sai ao clicar em Sair. Os números da tela sempre são trocados pelos do banco assim que chegam. */
+  const CACHE_V = 1, CACHE_DB = "painel-cache", CACHE_ST = "dados";
+  function abrirCache() {
+    return new Promise((res, rej) => {
+      if (DEMO || !window.indexedDB) return rej(new Error("sem cache"));
+      const r = indexedDB.open(CACHE_DB, 1);
+      r.onupgradeneeded = () => r.result.createObjectStore(CACHE_ST);
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); r.onblocked = () => rej(new Error("bloqueado"));
+    });
+  }
+  async function cacheOp(modo, fn) {
+    try { const db = await abrirCache(); return await new Promise((res) => { const tx = db.transaction(CACHE_ST, modo), q = fn(tx.objectStore(CACHE_ST)); tx.oncomplete = () => { db.close(); res(q && q.result); }; tx.onerror = tx.onabort = () => { db.close(); res(null); }; }); }
+    catch (_) { return null; }
+  }
+  async function lerDadosGuardados(uid) {
+    const x = await cacheOp("readonly", (st) => st.get(uid));
+    return x && x.v === CACHE_V && x.uid === uid && x.d && Array.isArray(x.d.brutos) ? x : null;   // só a cópia desta mesma conta
+  }
+  function guardarDados(d) {
+    if (!S.user) return;
+    const perfil = { ...d.perfil }; delete perfil.supadata_key;   // a chave da Supadata não fica guardada no aparelho
+    const uid = S.user.id;
+    // guarda só a conta que está usando: a cópia de qualquer outra conta deste navegador é apagada junto
+    cacheOp("readwrite", (st) => { st.clear(); return st.put({ v: CACHE_V, uid, em: Date.now(), d: { ...d, perfil } }, uid); });
+  }
+  const apagarDadosGuardados = () => cacheOp("readwrite", (st) => st.clear());
 
   function somar(l) {
     const t = { g: 0, c: 0, liq: 0, pend: 0, i: 0, gIne: 0, gAgu: 0, ped: new Set() };
@@ -544,9 +616,12 @@
     return pal.length > 0 && pal.every((w) => lw.some((x) => x === w || (w.length >= 4 && x.startsWith(w))));
   }
   // Vídeos de 90 dias atrás a 30 à frente, com os "editado" (prontos): base do estoque e das amostras
-  async function carregarRecentes() {
+  // seVelho: a tela Hoje reaproveita a lista se ela tem menos de 1 minuto (e nenhum vídeo mudou desde então)
+  async function carregarRecentes(seVelho) {
+    if (S.provisorio) return;   // mostrando a cópia guardada: a lista nova já está vindo junto com o resto
+    if (seVelho && S.vidsRecEm && Date.now() - S.vidsRecEm < 60000) return;
     const h = hojeISO();
-    try { S.vidsRec = daConta(await API0.videos(somaDias(h, -90), somaDias(h, 30))); } catch (_) { S.vidsRec = S.vidsRec || []; }
+    try { S.vidsRec = daConta(await API0.videos(somaDias(h, -90), somaDias(h, 30))); S.vidsRecEm = Date.now(); S.videosHoje = videosDoDia(S.vidsRec, h); } catch (_) { S.vidsRec = S.vidsRec || []; }
   }
   // Por produto: prontos (editados), agendados que ainda vão ao ar e postados nos últimos 14 dias, e quantos dias isso dura
   function estoqueVideos() {
@@ -607,7 +682,7 @@
   }
   // Guarda o resumo no lembrete deste celular (se estiver ligado); manda de novo só quando muda ou vira o dia
   async function avisosNoLembrete(texto) {
-    if (DEMO || !pushPossivel() || !lerLembrete() || Notification.permission !== "granted") return;
+    if (DEMO || S.provisorio || !pushPossivel() || !lerLembrete() || Notification.permission !== "granted") return;   // só com os números do banco
     const chave = hojeISO() + "|" + texto;
     try {
       if (localStorage.getItem("painel-avisos-push") === chave) return;
@@ -873,11 +948,13 @@
     const bc = $("#boxConta"); if (bc) { bc.hidden = !temContas(); if (temContas()) $("#selConta").innerHTML = [["*", "Todos os perfis"], ["", nomeConta("")], ...contas().map((c) => [c.id, c.nome || c.id])].map(([v, n]) => `<option value="${esc(v)}"${S.conta === v ? " selected" : ""}>${esc(n)}</option>`).join(""); }
   }
   async function irPara(tela, manterRolagem) {
+    if (!S.perfil) { S.tela = tela; return; }   // dados ainda não chegaram: a tela pedida abre assim que chegarem
     const y = window.scrollY;
     S.tela = tela; try { history.replaceState(null, "", "#" + tela); } catch (_) {}
     fecharMenu(); montarMenu(); if (!manterRolagem) window.scrollTo(0, 0);
     const el = $("#conteudo");
     if (manterRolagem) el.style.minHeight = el.offsetHeight + "px";   // segura a altura enquanto redesenha
+    if (tela === "criar" || tela === "referencias") { if (!S.secOk) el.innerHTML = '<p class="vazio">Carregando...</p>'; await carregarSecundarios(); if (S.tela !== tela) return; }
     try { await DESENHOS[tela](el); } catch (e) { console.error(e); el.innerHTML = `<div class="aviso">Não consegui abrir esta tela: ${esc(traduz(e))}</div>`; }
     if (manterRolagem) { el.style.minHeight = ""; window.scrollTo(0, y); }
   }
@@ -945,12 +1022,18 @@
     return `<div class="aviso lembrete-manha"><span><b>Bom dia! Hora de subir o extrato.</b> Baixe o relatório de pedidos no app do TikTok e suba aqui: o Hoje e as sugestões do dia ficam certinhos.</span><span class="controles"><button class="btn pequeno" type="button" data-tela="importar">Subir agora</button><button class="link" type="button" data-acao="fechar-lembrete">Agora não</button></span></div>`;
   }
   // Voltou pro app (ex.: abriu de manhã): redesenha o Hoje para o lembrete aparecer
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.tela === "hoje" && S.user && !$("#app").hidden) irPara("hoje", true); });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.tela === "hoje" && S.user && !$("#app").hidden) { S.vidsRecEm = 0; irPara("hoje", true); } });   // voltou pra aba: busca os vídeos de novo
   function avisoImport() {
     if (!S.ultimo) return "";
     const dias = Math.round((new Date(hojeISO()) - new Date(S.ultimo)) / 864e5);
     return dias >= 3 ? `<div class="aviso"><span>Seus pedidos vão até ${dataBR(S.ultimo)}. Importe o relatório novo pra ler os últimos ${dias} dias.</span><button class="btn pequeno" type="button" data-tela="importar">Importar</button></div>` : "";
   }
+
+  /* ---------- ESQUELETO: a estrutura aparece na hora, os números entram por cima ---------- */
+  const esqCard = (linhas, alto) => `<div class="card esq-card" aria-hidden="true"><div class="esq esq-tit"></div>${alto ? `<div class="esq esq-bloco" style="height:${alto}px"></div>` : ""}${Array.from({ length: linhas }, () => '<div class="esq esq-linha"></div>').join("")}</div>`;
+  const esqueletoResto = () => `<div class="grade g21">${esqCard(0, 200)}${esqCard(3, 120)}</div><div class="grade g3">${esqCard(4)}${esqCard(4)}${esqCard(4)}</div>`;
+  const esqueletoKpis = () => `<div class="grade g4 kpis">${Array.from({ length: 4 }, () => '<div class="card kpi esq-card" aria-hidden="true"><div class="esq esq-linha" style="width:45%"></div><div class="esq esq-val"></div><div class="esq esq-linha" style="width:70%"></div></div>').join("")}</div>`;
+  const esqueletoTela = () => `<div class="hoje carregando" aria-busy="true"><div class="cabeca"><div><h1>${esc(NOMES[S.tela] || "Meu painel")}</h1><p>Carregando seus dados...</p></div></div>${esqueletoKpis()}${esqueletoResto()}</div>`;
 
   /* ---------- HOJE ---------- */
   /* ---------- GRÁFICOS: um motor só; o modelo escolhe o tipo e as cores vêm da paleta ---------- */
@@ -1009,7 +1092,8 @@
 
   /* ---------- HOJE: mesmos dados, composição própria em cada modelo ---------- */
   async function telaHoje(el) {
-    await carregarRecentes();
+    const vez = (S.vezHoje = (S.vezHoje || 0) + 1);   // se outro desenho começar no meio, este para
+    await carregarRecentes(true);
     const hoje = hojeISO(), d = new Date(), nome = (S.perfil.apelido || "").trim() || (S.perfil.nome || "").split(" ")[0];
     const saud = d.getHours() < 12 ? "Bom dia" : d.getHours() < 18 ? "Boa tarde" : "Boa noite";
     const cab = `<div class="cabeca"><div><h1>${saud}${nome ? ", <em>" + esc(nome) + "</em>" : ""}.</h1><p>${SEMANA[d.getDay()]}, ${d.getDate()} de ${MESES[d.getMonth()]}. ${S.ultimo ? `Pedidos lidos até ${dataBR(S.ultimo)}.` : ""}${temContas() ? ` <span class="selo novo">${verTodos() ? "Todos os perfis" : esc(nomeConta(S.conta))}</span>` : ""}</p></div></div>`;
@@ -1017,12 +1101,11 @@
     const ref = S.ultimo, antes = somaDias(ref, -1);
     const tRef = somar(entre(ref, ref)), tAntes = somar(entre(antes, antes));
     const per = periodo(ref.slice(0, 7)), tMes = somar(entre(per.ini, per.fim)), tAnt = somar(entre(per.iniAnt, per.fimAnt));
-    const an = analiseProdutos(), f = foco(an), plano = planoDoDia(an, f);
-    const vids = S.videosHoje, feitos = vids.filter((v) => stEf(v) !== "rascunho").length;
+    const vids = S.videosHoje;
     const rotRef = ref === hoje ? "Hoje até agora" : ref === somaDias(hoje, -1) ? "Ontem" : "Último dia: " + dataBR(ref);
     const mod = modelo(), mesNome = MESES[+per.mes.slice(5, 7) - 1];
     const ic = (k) => `<span class="kpi-ic">${svgIc(k)}</span>`;
-    const kv = kpiVideos(vids, plano.N);
+    const kv = kpiVideos(vids, Math.max(1, +S.perfil.meta_videos || 15));   // mesma meta que o plano do dia usa
     const kVid = `${ic("video")}<p class="rot">Vídeos de hoje</p><div class="val">${kv.val}</div>${kv.barra}<small>${kv.resumo}</small>`;
     const KPIS = `<div class="grade g4 kpis">
         <div class="card kpi escuro">${ic("vendas")}<p class="rot">${rotRef}</p><div class="val">${real(tRef.g)}</div>${selo(tRef.g, tAntes.g)}<small>${plural(tRef.pedidos, "pedido", "pedidos")} · comissão ${real(tRef.c)}</small></div>
@@ -1030,6 +1113,15 @@
         <div class="card kpi">${ic("comissao")}<p class="rot">Comissão no mês</p><div class="val">${real(tMes.c)}</div>${selo(tMes.c, tAnt.c)}<small>${pct(tMes.g ? tMes.c / tMes.g * 100 : 0)} das vendas · ${real(tMes.liq)} já liquidada</small></div>
         <div class="card kpi">${kVid}</div>
       </div>`;
+    const topo = cab + (lembreteManha() || avisoImport()) + cartaoInstalar() + cardAvisos();
+    // Abertura: os 4 indicadores aparecem primeiro; gráficos e análises entram logo depois
+    if (S.hojeEmEtapas) {
+      S.hojeEmEtapas = false;
+      el.innerHTML = `<div class="hoje hoje-${mod}">` + topo + KPIS + esqueletoResto() + "</div>"; marcar("painel:indicadores");
+      await new Promise((r) => { requestAnimationFrame(() => setTimeout(r, 0)); setTimeout(r, 50); });   // deixa os indicadores aparecerem (em aba escondida não há quadro: segue em 50 ms)
+      if (S.tela !== "hoje" || S.vezHoje !== vez) return;
+    }
+    const an = analiseProdutos(), f = foco(an), plano = planoDoDia(an, f);
     // dados dos gráficos: só pedidos válidos do mês
     const doMes = entre(per.ini, per.fim).filter(valido);
     const porDia = []; for (let k = 1; k <= per.N; k++) { const dia = `${per.mes}-${pad(k)}`, v = doMes.filter((p) => p.dia === dia).reduce((a, p) => a + p.g, 0); porDia.push({ rot: String(k), v, dica: `${dataBR(dia)} · ${real(v)}` }); }
@@ -1073,7 +1165,7 @@
       glass: [KPIS, `<div class="grade g21">${GRAF}${CAT}</div>`, FOCO, `<div class="grade g2">${META}${CANAL}</div>`, PLANO, ESTRAT],
       neon: [KPIS, `<div class="grade g21">${GRAF}${CAT}</div>`, `<div class="grade g12 meta-neon">${META}${CANAL}</div>`, FOCO, PLANO, ESTRAT]
     };
-    el.innerHTML = `<div class="hoje hoje-${mod}">` + cab + (lembreteManha() || avisoImport()) + cartaoInstalar() + cardAvisos() + (COMPOSICAO[mod] || COMPOSICAO.minimal).join("") + "</div>";
+    el.innerHTML = `<div class="hoje hoje-${mod}">` + topo + (COMPOSICAO[mod] || COMPOSICAO.minimal).join("") + "</div>";
     const evr = $("#estratVer"); if (evr) evr.addEventListener("change", () => { S.estratVer = +evr.value || 0; irPara("hoje", true); });
   }
   // Vídeos de hoje: conta só os postados; agendado aparece à parte (na barra, mais claro)
@@ -2334,16 +2426,59 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
     try { await API.novaSenha(s); toast("Senha nova salva."); await abrirPainel(); } catch (e) { $("#nErro").textContent = traduz(e); }
   }); });
 
-  $("#sair").addEventListener("click", async () => { await API.sair(); S.user = null; mostrarEntrada(); });
+  // Sair: apaga a cópia guardada, encerra a sessão e recarrega a página (não sobra dado da conta na memória nem na tela)
+  $("#sair").addEventListener("click", async () => {
+    S.provisorio = false; seloAtualizando(null); $("#app").hidden = true; $("#conteudo").innerHTML = "";
+    await apagarDadosGuardados();
+    try { await API.sair(); } catch (e) { console.warn(e); }
+    S.user = null; S.perfil = null;
+    if (DEMO) { mostrarEntrada(); return; }
+    location.replace(location.pathname);
+  });
 
   function mostrarEntrada(modo = "entrar") { $("#app").hidden = true; $("#entrada").hidden = false; modoEntrada(modo); $("#demoEntrada").hidden = !DEMO; }
+  // Marcas de tempo da abertura (DevTools > Performance, ou performance.getEntriesByType("mark")): só medem, não mudam nada
+  const marcar = (n) => { try { if (!performance.getEntriesByName(n).length) performance.mark(n); } catch (_) {} };
   async function abrirPainel() {
     $("#entrada").hidden = true; $("#app").hidden = false; $("#faixaDemo").hidden = !DEMO;
-    $("#conteudo").innerHTML = '<p class="vazio">Carregando seus dados...</p>';
-    try { await carregarTudo(); } catch (e) { console.error(e); $("#conteudo").innerHTML = `<div class="aviso">Não consegui carregar seus dados: ${esc(traduz(e))}</div>`; return; }
-    const pedida = location.hash.slice(1);
-    irPara(DESENHOS[pedida] ? pedida : "hoje");
+    const pedida = location.hash.slice(1), tela = DESENHOS[pedida] ? pedida : "hoje";
+    S.tela = tela; S.hojeEmEtapas = true;
+    $("#conteudo").innerHTML = esqueletoTela(); marcar("painel:estrutura");   // a estrutura aparece na hora
+    // Próximas aberturas: mostra na hora os números da última visita e troca pelos do banco quando chegarem
+    const guardado = S.user ? await lerDadosGuardados(S.user.id) : null;
+    if (guardado) {
+      try { S.provisorio = true; aplicarDados(guardado.d); seloAtualizando(guardado.em); await irPara(tela); S.hojeEmEtapas = false; }
+      catch (e) { console.warn(e); S.provisorio = false; }
+    }
+    try { await carregarTudo(guardado ? guardado.d.brutos.length : 0); }
+    catch (e) {
+      console.error(e);
+      if (S.provisorio) { seloAtualizando(guardado.em, traduz(e)); return; }   // continua mostrando a última leitura, avisando que não atualizou
+      $("#conteudo").innerHTML = `<div class="aviso">Não consegui carregar seus dados: ${esc(traduz(e))}</div>`; return;
+    }
+    const eraProvisorio = S.provisorio;
+    S.provisorio = false; seloAtualizando(null);
+    await irPara(S.tela, eraProvisorio); S.hojeEmEtapas = false; marcar("painel:dados-completos");
+    carregarSecundarios(true);   // referências e pastas, sem segurar a tela
   }
+  // Selo "atualizando" enquanto a tela mostra a cópia guardada (ou o aviso de que não deu para atualizar)
+  function seloAtualizando(em, erro) {
+    let el = $("#seloAtualizando");
+    document.body.classList.toggle("dados-provisorios", em != null);   // números da cópia ficam esmaecidos até chegarem os do banco
+    if (em == null) { if (el) el.remove(); return; }
+    if (!el) { el = document.createElement("div"); el.id = "seloAtualizando"; el.className = "selo-atualizando"; el.setAttribute("role", "status"); $("#conteudo").before(el); }   // faixa acima da tela: não cobre nada e não some nos redesenhos
+    const d = new Date(em), quando = `${pad(d.getDate())}/${pad(d.getMonth() + 1)} às ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    el.classList.toggle("ruim", !!erro);
+    el.innerHTML = erro ? `<span><b>Não consegui atualizar.</b> Estes são os números de ${quando}, não os de agora. ${esc(erro)}</span><button class="link" type="button" onclick="location.reload()">Tentar de novo</button>`
+      : `<span class="giro" aria-hidden="true"></span>Atualizando... mostrando os números de ${quando}`;
+  }
+  // Voltou a internet depois de falhar a atualização: tenta de novo sozinho
+  window.addEventListener("online", () => { const el = $("#seloAtualizando"); if (S.provisorio && el && el.classList.contains("ruim")) location.reload(); });
+  // Enquanto mostra a cópia guardada, nada é salvo (evita decidir em cima de número velho): só dá para olhar
+  const bloqueado = () => { if (!S.provisorio) return false; toast("Só um instante: atualizando seus dados."); return true; };
+  document.addEventListener("click", (e) => { if (S.provisorio && e.target.closest("#app [data-acao]") && bloqueado()) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+  document.addEventListener("submit", (e) => { if (S.provisorio && e.target.closest("#app") && bloqueado()) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+  document.addEventListener("change", (e) => { if (S.provisorio && (e.target.id === "selConta" || e.target.type === "file") && e.target.closest("#app") && bloqueado()) { e.preventDefault(); e.stopImmediatePropagation(); if (e.target.type === "file") e.target.value = ""; } }, true);
 
   /* ---------- Início ---------- */
   (async () => {
