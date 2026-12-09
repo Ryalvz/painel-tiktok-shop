@@ -1,6 +1,6 @@
 -- =============================================================
 -- DESFAZ o estoque-videos.sql (painel do Ryan).
--- Apaga as 4 tabelas novas e as 6 funções. Não toca em pedidos, vendas, comissões, videos nem amostras.
+-- Apaga as 4 tabelas novas e as 5 funções. Não toca em pedidos, vendas, comissões, videos nem amostras.
 -- ATENÇÃO: apaga também a lista de apelidos. Para guardar uma cópia antes, rode primeiro:
 --   select apelido, produto_chave, nome from public.produto_apelidos order by produto_chave, apelido;
 -- e salve o resultado (botão de exportar CSV do SQL Editor).
