@@ -2346,11 +2346,12 @@ FALTA SABER: perguntas sobre o que eu preciso confirmar (ou "nada").`;
   // Lê a copy do Claude e separa as cenas. Entende "CENA 1 / FALA: / IMAGEM:", partes "[1. GANCHO]" e títulos "1. Gancho".
   function cenasDaCopy(txt) {
     const linhas = String(txt).replace(/\r/g, "").replace(/\*\*|__|^#+\s*/gm, "").split("\n").map((l) => l.trim());
-    const eRoteiro = (l) => /^ROTEIRO( NOVO)?\b/i.test(l), eGanchos = (l) => /^(\d+\s+)?GANCHOS?( ALTERNATIVOS| PARA TESTAR)?\b/i.test(l), eFim = (l) => /^(RISCOS|CUIDADOS|OBSERVA|ANTES DE GRAVAR|DICAS|DURA[CÇ][AÃ]O TOTAL|FALTA SABER|O QUE TROQUEI)/i.test(l);
+    const eRoteiro = (l) => /^ROTEIRO( NOVO)?\b/i.test(l), eGanchos = (l) => /^(\d+\s+)?GANCHOS (ALTERNATIVOS|PARA TESTAR)\b/i.test(l) || /^(\d+\s+)?GANCHOS?\s*:?\s*$/i.test(l), eFim = (l) => /^(RISCOS|CUIDADOS|OBSERVA|ANTES DE GRAVAR|DICAS|DURA[CÇ][AÃ]O TOTAL|FALTA SABER|O QUE TROQUEI)/i.test(l);
     let a = linhas.findIndex(eRoteiro); a = a < 0 ? 0 : a + 1;
-    let b = linhas.findIndex((l, k) => k >= a && (eGanchos(l) || eFim(l))); if (b < 0) b = linhas.length;
+    const c1 = linhas.findIndex((l, k) => k >= a && /^CENA\s*\d+\b/i.test(l));
+    let b = linhas.findIndex((l, k) => k >= Math.max(a, c1) && (eGanchos(l) || eFim(l))); if (b < 0) b = linhas.length;
     const corpo = linhas.slice(a, b);
-    const ganchos = []; const g = linhas.findIndex(eGanchos);
+    const ganchos = []; const g = linhas.findIndex((l, k) => k >= Math.max(a, c1) && eGanchos(l));
     if (g >= 0) for (let k = g + 1; k < linhas.length && ganchos.length < 3; k++) { const l = linhas[k]; if (!l) continue; if (eFim(l)) break; ganchos.push(l.replace(/^\s*[-•\d.)]+\s*/, "")); }
     const marcaCena = (l) => /^CENA\s*\d+\b/i.test(l), marcaParte = (l) => !/^(FALA|[ÁA]UDIO|IMAGEM|CENA|TELA|VISUAL|TEXTO NA TELA|PERSONAGEM\s*\w{1,2})\s*:$/i.test(l) && (/^\[[^\]]{2,60}\]$/.test(l) || /^\d+\s*[.)-]\s*[A-ZÁÉÍÓÚÂÊÔÃÕÇ][A-ZÁÉÍÓÚÂÊÔÃÕÇ0-9 +/,-]{2,50}:?$/.test(l) || /^[A-ZÁÉÍÓÚÂÊÔÃÕÇ][A-ZÁÉÍÓÚÂÊÔÃÕÇ +/-]{3,40}:$/.test(l));
     const meta = (l) => /\b(palavras|segundos)\b.*(\d)/i.test(l) && /(fala lida|total|preenchendo|deve fechar|contagem)/i.test(l);
@@ -2396,7 +2397,7 @@ FALTA SABER: perguntas sobre o que eu preciso confirmar (ou "nada").`;
     };
     corpo.forEach((l) => {
       if (!l || meta(l)) return;
-      if (temMarca && !atual && !marcaCena(l) && !marcaParte(l)) return;   // comentário do Claude antes da primeira cena
+      if (temCena ? !atual && !marcaCena(l) : temMarca && !atual && !marcaCena(l) && !marcaParte(l)) return;   // comentário do Claude antes da primeira cena
       if (marcaCena(l)) { nova(""); const resto = l.replace(/^CENA\s*\d+\s*[|:.)–—-]?\s*/i, "").replace(/\s*\|\s*/g, " · ").replace(/^[\[(]|[\])]$/g, ""); if (resto) atual.parte = resto; return; }
       if (atual && (modo === "imagem" || modo === "texto") && !/^(FALA|IMAGEM|TELA|VISUAL|TEXTO NA TELA)\b.*:/i.test(l) && !reOpcao.test(l) && !marcaParte(l) && !/^[-–—_*]{3,}$/.test(l)) { atual[modo].push(l); return; }
       if (marcaParte(l)) { nova(l.replace(/^\[|\]$/g, "").replace(/^\d+\s*[.)-]\s*/, "").replace(/:$/, "").trim()); return; }
@@ -2413,7 +2414,7 @@ FALTA SABER: perguntas sobre o que eu preciso confirmar (ou "nada").`;
     });
     const parte = (x) => {
       if (!x) return "";
-      let y = x.replace(/^[(\[]|[)\]]$/g, "").replace(/\b(cerca de|aprox\.?|aproximadamente|~)\s*/gi, "").replace(/\s*,\s*(\d+\s*(s|seg|segundos)\b)/i, " · $1").replace(/\s+/g, " ").trim().toLowerCase();
+      let y = x.replace(/^[(\[]|[)\]]$/g, "").replace(/\b(cerca de|aprox\.?|aproximadamente|~)\s*/gi, "").replace(/([^\d\s])\s*,\s*(\d+\s*(s|seg|segundos)\b)/i, "$1 · $2").replace(/\s+/g, " ").trim().toLowerCase();
       return (y.charAt(0).toUpperCase() + y.slice(1)).replace(/\bcta\b/gi, "CTA");
     };
     return { cenas: cenas.map((c) => ({ parte: parte(c.parte), fala: c.fala.join(" "), imagem: c.imagem.join(" "), texto: c.texto.join(" "), opcoes: c.opcoes.filter(Boolean), vozes: c.vozes.some((v) => v.q) ? c.vozes : [] })).filter((c) => c.fala || c.imagem || c.opcoes.length), ganchos };
@@ -2431,7 +2432,7 @@ FALTA SABER: perguntas sobre o que eu preciso confirmar (ou "nada").`;
       return true;
     };
     let marcas = [];
-    linhas.forEach((l, k) => { const m = limpa(l).match(cab); if (m && !opcaoDeCena(k)) marcas.push({ k, nome: m[2].replace(/[:\-–—]\s*$/, "").trim() }); });
+    linhas.forEach((l, k) => { const m = limpa(l).match(cab); if (m && !opcaoDeCena(k)) marcas.push({ k, nome: m[2].replace(/^[|:\-–—]\s*/, "").replace(/[:\-–—|]\s*$/, "").trim() }); });
     if (marcas.length < 2) {   // sem títulos: a CENA 1 recomeçando abre um roteiro novo (sem nome: fica Roteiro 1, 2, 3)
       marcas = []; let viuCena = false;
       linhas.forEach((l, k) => { const t = limpa(l); if (/^CENA\s*0?1\b/i.test(t)) { marcas.push({ k, nome: "" }); viuCena = true; } });
