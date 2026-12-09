@@ -2305,6 +2305,11 @@ FALA: o que eu falo, do jeito que eu falo
 IMAGEM: o que aparece na tela (enquadramento, produto, demonstração)
 TEXTO NA TELA: só se tiver (na cena 1, a headline do gancho)
 3 GANCHOS ALTERNATIVOS: um por linha.
+
+PERSONAGENS: a transcrição vem sem marcar quem fala, então descubra pelo sentido se a referência é uma conversa entre 2 ou mais personagens (ex.: dois produtos discutindo, "esse é o X" e "esse é o Y", um rebatendo o outro, alguém que é convencido no fim). Se for, mantenha os personagens e os papéis: eu gravo todos (vídeo de clone). O meu produto é o personagem que ganha a discussão; o outro é um produto genérico, sem marca. No MAPA, diga quem é cada personagem. Nas cenas, troque a linha FALA por uma linha para cada fala, começando pelo nome, e repita o nome em toda cena, mesmo que seja o mesmo da cena anterior:
+PERSONAGEM A (o que ele segura ou faz): fala dele
+PERSONAGEM B: fala dele
+Nunca junte duas falas na mesma linha. Se for uma pessoa só falando, use FALA: normal.
 ${f.muda.antecipacao ? `
 TÉCNICA DA COPY (antecipação, curiosidade e retenção):
 - Abra com um Big Hook: a promessa central que faz a pessoa querer ver até o fim. Use curiosidade, contraste, surpresa, um problema do dia a dia, uma descoberta inesperada, uma demonstração intrigante ou uma quebra de expectativa.
@@ -2522,6 +2527,7 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
       ``, `ENTREGUE, em português do Brasil: um roteiro novo pronto para gravar, juntando o melhor das referências (sem copiar frases, só a estrutura e o que eu marquei que gostei) e as minhas ideias. Use EXATAMENTE este formato, sem comentários entre as cenas:`,
       `CENA 1`, `FALA: o que eu falo, do jeito que eu falo`, `IMAGEM: o que aparece na tela`, `TEXTO NA TELA: só se tiver (na cena 1, a headline do gancho)`,
       `Depois das cenas: 3 GANCHOS PARA TESTAR, um por linha.`,
+      `PERSONAGENS: descubra pelo sentido se alguma referência é uma conversa entre 2 ou mais personagens (ex.: dois produtos discutindo, \"esse é o X\" e \"esse é o Y\", um rebatendo o outro, alguém que é convencido no fim). Se for, mantenha os personagens e os papéis: eu gravo todos (vídeo de clone). O meu produto é o personagem que ganha a discussão; o outro é um produto genérico, sem marca. Nas cenas, troque a linha FALA por uma linha para cada fala, começando pelo nome, e repita o nome em toda cena, mesmo que seja o mesmo da cena anterior:\nPERSONAGEM A (o que ele segura ou faz): fala dele\nPERSONAGEM B: fala dele\nNunca junte duas falas na mesma linha. Se for uma pessoa só falando, use FALA: normal.`,
       `REGRAS: entregue tudo agora, sem perguntas: o que faltar fica [entre colchetes]. Nada de promessa de cura, resultado garantido ou urgência inventada. Termine mandando para o carrinho laranja.`].join("\n");
   }
   async function telaPastas(el) {
