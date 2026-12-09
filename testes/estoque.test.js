@@ -9,6 +9,7 @@ const num = (n) => String(n), plural = (n, um, v) => `${n} ${n === 1 ? um : v}`;
 const RealDate = Date;
 global.Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(`${HOJE}T${AGORA}:00`); } static now() { return new RealDate(`${HOJE}T${AGORA}:00`).getTime(); } };
 var S = { produtos: {}, brutos: [], perfil: { max_produto: 1 } };
+const estoqueDaVisao = () => true;   // no app: falso só num perfil extra do TikTok
 const APP = fs.readFileSync(__dirname + "/../app.js", "utf8"), corte = (a, b) => { const i = APP.indexOf(a); return APP.slice(i, APP.indexOf(b, i)); };
 const CODIGO = [corte("  const normNome = (x) =>", "\n"), corte("  const stEf = (v) => {", "\n  };") + "\n  };", corte("  const ESTOQUE_VELHO_H", "  // Comissão (% sobre as vendas)")].join("\n");
 const L = eval(CODIGO + "\n;({ porDiaProduto, situacaoEstoque, estoqueVideos })");

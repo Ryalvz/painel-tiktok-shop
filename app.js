@@ -522,12 +522,20 @@
     reprocessar(); S.mes = (S.ultimo || hojeISO()).slice(0, 7);
     [S.amostras, S.videosHoje] = await Promise.all([API.amostras(), API.videos(hojeISO(), hojeISO())]);
     montarMenu(); irPara(S.tela);
+    atualizarAvisosUI(); agendarSync(true);   // os avisos passam a ser os do perfil escolhido
   }
   // Meta do mês do que está na tela: a do perfil escolhido, ou a soma em "Todos"
   function metaAtual() {
     if (!temContas() || S.conta === "") return +S.perfil.meta_gmv || 0;
     if (S.conta === "*") return (+S.perfil.meta_gmv || 0) + contas().reduce((a, c) => a + (+c.meta || 0), 0);
     return +((contas().find((c) => c.id === S.conta) || {}).meta) || 0;
+  }
+  // Vídeos por dia do que está na tela: o do perfil escolhido (perfil sem meta própria usa a do principal), ou a soma em "Todos"
+  function metaVideos() {
+    const base = +S.perfil.meta_videos || 15;
+    if (!temContas() || S.conta === "") return base;
+    if (S.conta === "*") return base + contas().reduce((a, c) => a + (+c.videos || base), 0);
+    return +((contas().find((c) => c.id === S.conta) || {}).videos) || base;
   }
   async function salvarMeta(valor) {
     if (contaAtiva()) { const l = contas().map((c) => (c.id === contaAtiva() ? { ...c, meta: valor } : c)); await API.salvarPerfil({ contas: l }); S.perfil.contas = l; }
@@ -703,6 +711,7 @@
     return dias;
   }
   function estoqueVideos() {
+    if (!estoqueDaVisao()) return [];   // as pastas do Mac (agendar/agendados) são do perfil principal
     const sit = situacaoEstoque(); if (!sit.ok) return [];   // sem foto válida: não mostra zero nem gera alerta
     const h = hojeISO(), ini = somaDias(h, -13), porDia = porDiaProduto(), produto = mapaProdutos(), grupos = new Map();
     const agora = new Date(), agoraHM = `${pad(agora.getHours())}:${pad(agora.getMinutes())}`;
@@ -817,9 +826,14 @@
   const SINO_SVG = '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg>';
   const avAtivo = (n) => !n.arquivada_em && !n.resolvida_em;
   const avNaoLido = (n) => avAtivo(n) && !n.lida_em;
-  const avNaoLidos = () => (S.notifs || []).filter(avNaoLido);
+  const avNaoLidos = () => avDaVisao().filter(avNaoLido);
   // com vários perfis do TikTok, cada visão (perfil ou "Todos") tem os seus avisos de situação
   const escopoAv = () => (temContas() ? `@${S.conta === "*" ? "todos" : S.conta || "principal"}|` : "");
+  // o que aparece no sino, na faixa e na tela Avisos: só os avisos da visão escolhida; falhas valem para todas
+  const daVisaoAv = (n) => { const ch = String(n.chave || ""), e = escopoAv(); return n.categoria === "falha" || (e ? ch.startsWith(e) : !ch.startsWith("@")); };
+  const avDaVisao = () => (S.notifs || []).filter(daVisaoAv);
+  // estoque das pastas do Mac: só no perfil principal e em "Todos"
+  const estoqueDaVisao = () => !temContas() || S.conta === "" || S.conta === "*";
   // o banco devolve o jsonb com as chaves em outra ordem: compara sem depender da ordem
   const mesmosDados = (a, b) => { const k = (o) => JSON.stringify(Object.keys(o || {}).sort().map((x) => [x, (o || {})[x]])); return k(a) === k(b); };
   const prefDe = (chave) => { const i = chave.lastIndexOf("#"); return i > 0 ? chave.slice(0, i) : chave; };
@@ -928,6 +942,7 @@
       });
       // situação que acabou: resolvido (falhas e "marcados como postado" são registros, nunca se resolvem)
       lista.forEach((n) => { const pf = prefDe(n.chave);
+        if (esc && !n.resolvida_em && (n.dados || {}).sit && !(n.dados || {}).evento && !pf.startsWith("@")) { patches.push([n.id, { resolvida_em: agora }]); return; }   // de antes dos perfis: cada visão já tem os seus
         if (!n.resolvida_em && (n.dados || {}).sit && !(n.dados || {}).evento && pf.startsWith(esc) && (esc || !pf.startsWith("@")) && !prefsAtuais.has(pf) && ultimoDe.get(pf) === n && podeMexerAviso(pf.slice(esc.length), vidsOk, estOk)) {
           if (pf.startsWith(esc + "extrato:") && hr >= 12 && pf === esc + `extrato:${h}`) return;   // extrato do dia não enviado: continua valendo à tarde
           patches.push([n.id, { resolvida_em: agora }]); }
@@ -996,7 +1011,7 @@
       <button class="link" type="button" data-tela="avisos">Ver todos (${nl.length})</button></div>`;
   }
   function desenharCaixa() {
-    const box = $("#caixaAvisos"), cat = S.caixaCat || "", base = (S.notifs || []).filter(avAtivo).filter(noSino), l = base.filter((n) => !cat || n.categoria === cat).sort(ordemAv).slice(0, 8), c = contagemCats(base.filter((n) => !n.lida_em));
+    const box = $("#caixaAvisos"), cat = S.caixaCat || "", base = avDaVisao().filter(avAtivo).filter(noSino), l = base.filter((n) => !cat || n.categoria === cat).sort(ordemAv).slice(0, 8), c = contagemCats(base.filter((n) => !n.lida_em));
     box.innerHTML = `<div class="cx-topo"><b>Avisos</b><span class="espaco"></span>${avNaoLidos().length ? '<button class="link" type="button" data-acao="aviso-todas-lidas">Marcar todas como lidas</button>' : ""}</div>
       <div class="cx-chips"><button type="button" class="chip-av${cat ? "" : " on"}" data-acao="caixa-cat" data-cat="">Todas</button>${ORDEM_CAT.filter((k) => base.some((n) => n.categoria === k)).map((k) => `<button type="button" class="chip-av cat-${k}${cat === k ? " on" : ""}" data-acao="caixa-cat" data-cat="${k}">${esc(CAT_AV[k].nome)}${c[k] ? ` <b>${c[k]}</b>` : ""}</button>`).join("")}</div>
       ${S.notifs == null ? '<p class="vazio">Carregando...</p>' : S.semTabelaAv ? '<p class="vazio">Falta criar a tabela de avisos no Supabase (arquivo notificacoes.sql).</p>' : l.length ? `<ul class="av-lista">${l.map((n) => itemAviso(n, true)).join("")}</ul>` : '<p class="vazio">Nenhum aviso agora.</p>'}
@@ -1026,7 +1041,7 @@
   /* ---------- Central de avisos (tela) ---------- */
   async function telaAvisos(el) {
     if (S.notifs == null) agendarSync(true);
-    const aba = S.avAba || "nao", cat = S.avCat || "", todos = S.notifs || [];
+    const aba = S.avAba || "nao", cat = S.avCat || "", todos = avDaVisao();
     const daAba = todos.filter((n) => (aba === "nao" ? avNaoLido(n) : aba === "arq" ? !!n.arquivada_em : !n.arquivada_em));
     const l = daAba.filter((n) => !cat || n.categoria === cat), c = contagemCats(daAba), nNao = avNaoLidos().length;
     const porDia = new Map(); l.forEach((n) => { const d = new Date(n.criado_em), k = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; if (!porDia.has(k)) porDia.set(k, []); porDia.get(k).push(n); });
@@ -1134,7 +1149,7 @@
   const fraseDivisao = () => { const [a, b, c] = divisaoDia(); return `${a}% nos principais, ${b}% em produtos que já venderam e completam o GMV (os que estão acelerando primeiro) e ${c}% em testes.`; };
   // Plano do dia pela meta e pela divisão de Meu perfil (com vendas: apostas primeiro)
   function planoDoDia(an, f) {
-    const N = Math.max(1, +S.perfil.meta_videos || 15), [dp, dc] = divisaoDia();
+    const N = Math.max(1, metaVideos()), [dp, dc] = divisaoDia();
     const nP = Math.min(N, Math.round(N * dp / 100)), nC = Math.min(N - nP, Math.round(N * dc / 100)), nT = N - nP - nC;
     const m = maxProduto(), prin = [];
     if (!m) { for (let k = 0; k < nP && f.principais.length; k++) prin.push({ produto: f.principais[k % f.principais.length].nome, bloco: "principal" }); }
@@ -1529,7 +1544,7 @@
     const rotRef = ref === hoje ? "Hoje até agora" : ref === somaDias(hoje, -1) ? "Ontem" : "Último dia: " + dataBR(ref);
     const mod = modelo(), mesNome = MESES[+per.mes.slice(5, 7) - 1];
     const ic = (k) => `<span class="kpi-ic">${svgIc(k)}</span>`;
-    const kv = kpiVideos(vids, Math.max(1, +S.perfil.meta_videos || 15));   // mesma meta que o plano do dia usa
+    const kv = kpiVideos(vids, Math.max(1, metaVideos()));   // mesma meta que o plano do dia usa
     const kVid = `${ic("video")}<p class="rot">Vídeos de hoje</p><div class="val">${kv.val}</div>${kv.barra}<small>${kv.resumo}</small>`;
     const KPIS = `<div class="grade g4 kpis">
         <div class="card kpi escuro">${ic("vendas")}<p class="rot">${rotRef}</p><div class="val">${real(tRef.g)}</div>${selo(tRef.g, tAntes.g)}<small>${plural(tRef.pedidos, "pedido", "pedidos")} · comissão ${real(tRef.c)}</small></div>
@@ -1837,7 +1852,7 @@
       `- Vendas: ${real(t.g)} (${varp(t.g, ta.g)}) · Comissão: ${real(t.c)} (${varp(t.c, ta.c)}) · Pedidos: ${num(t.pedidos)} (${varp(t.pedidos, ta.pedidos)}) · Ticket médio: ${real(t.ticket)}`,
       `- Inelegível: ${ineP}% das vendas`,
       `- Meta do mês: ${S.perfil.meta_gmv ? real(S.perfil.meta_gmv) + `, já tenho ${real(tMes.g)}` : "não definida"}`,
-      `- Eu posto ${+S.perfil.meta_videos || 15} vídeos por dia, divididos ${dp}% principais, ${dc}% com vendas e ${dt}% testes${maxProduto() ? `, no máximo ${maxProduto()} vídeo(s) do mesmo produto por dia` : ""}.`,
+      `- Eu posto ${metaVideos()} vídeos por dia, divididos ${dp}% principais, ${dc}% com vendas e ${dt}% testes${maxProduto() ? `, no máximo ${maxProduto()} vídeo(s) do mesmo produto por dia` : ""}.`,
       ``, `PRODUTOS QUE MAIS DERAM COMISSÃO NO PERÍODO (com a tendência dos últimos ${S.janela} dias):`, ...(topP.length ? topP : ["- nenhuma venda no período"]),
       ``, `ESFRIANDO:`, ...(esfr.length ? esfr : ["- nenhum"]),
       ``, `VÍDEOS QUE MAIS VENDERAM NO PERÍODO:`, ...(topV.length ? topV : ["- nenhum vídeo com venda no período"]),
@@ -1908,6 +1923,7 @@
   }
   function cardEstoque() {
     const sit = situacaoEstoque(), topo = (sub) => `<div class="card-topo"><h2>Estoque de vídeos por produto</h2><span class="sub">${sub}</span></div>`;
+    if (!estoqueDaVisao()) return `<div class="card">${topo("prontos e agendados, pelos arquivos do Mac")}<p class="vazio">O estoque vem das pastas do Mac, que são do ${esc(nomeConta(""))}. Veja em ${esc(nomeConta(""))} ou em Todos os perfis.</p></div>`;
     if (!sit.ok) {
       const msg = { "sem-tabela": "Falta criar as tabelas do estoque no Supabase (arquivo estoque-videos.sql).", nunca: "O estoque ainda não foi sincronizado. Ele atualiza sozinho quando o Claude edita ou agenda vídeos, e a cada 30 minutos pelo Mac.",
         erro: `Não deu para ler o estoque agora (${esc(S.estErro || "")}). Tente de novo em alguns minutos.`, carregando: "Carregando o estoque..." }[sit.motivo];
@@ -1938,7 +1954,7 @@
     entre(ini, fim, (p) => valido(p) && p.conteudo_id).forEach((p) => { const x = m.get(p.conteudo_id) || { id: p.conteudo_id, tipo: p.tipo_conteudo || "", prods: new Set(), ped: new Set(), g: 0, c: 0 }; x.prods.add(p.nome); x.ped.add(p.pedido_id); x.g += p.g; x.c += p.c; m.set(p.conteudo_id, x); });
     const conts = [...m.values()].sort((a, b) => b.c - a.c).slice(0, 25);
     const user = String(S.perfil.tiktok || "").replace(/^@/, "").trim();
-    const v = S.videosDia, N = +S.perfil.meta_videos || 15;
+    const v = S.videosDia, N = metaVideos();
     const passado = S.diaVideos < hojeISO(), sug = sugestaoDia(), lista = intercalar(sug.lista);
     const horasSug = horariosLivres(v.map((x) => x.hora && x.hora.slice(0, 5)), lista.length, S.diaVideos);
     const naAgenda = new Map(); v.forEach((x) => naAgenda.set(x.produto, (naAgenda.get(x.produto) || 0) + 1));
@@ -2099,7 +2115,7 @@
         <div><label class="lbl" for="pTiktok">@ do TikTok</label><input class="inp" id="pTiktok" value="${esc(p.tiktok)}"></div>
         ${API.transcrever ? `<div><label class="lbl" for="pSupadata">Chave da Supadata <small>para transcrever os vídeos da aba Criar</small></label><input class="inp" id="pSupadata" type="password" autocomplete="off" spellcheck="false" placeholder="sd_..." value="${esc(p.supadata_key || "")}"><p class="frase" style="margin:6px 0 0">Conta grátis em <a href="https://supadata.ai" target="_blank" rel="noopener">supadata.ai</a> (100 por mês). No painel deles, abra API Keys e copie a chave. Fica guardada só no seu banco.</p></div>` : ""}
         <div class="dupla"><div><label class="lbl" for="pMetaG">Quanto quero vender no mês (R$)</label><input class="inp" id="pMetaG" type="number" min="0" step="500" value="${esc(p.meta_gmv || "")}" placeholder="ex.: 30000"></div>
-          <div><label class="lbl" for="pMetaV">Vídeos por dia</label><input class="inp" id="pMetaV" type="number" min="1" max="60" value="${esc(p.meta_videos || 15)}"></div></div>
+          <div><label class="lbl" for="pMetaV">Vídeos por dia${temContas() ? " <small>do perfil principal</small>" : ""}</label><input class="inp" id="pMetaV" type="number" min="1" max="60" value="${esc(p.meta_videos || 15)}"></div></div>
         <div><label class="lbl" for="pDiv">Divisão do dia <small>usada na Sugestão do dia, no Plano e no agendamento</small></label><select class="inp" id="pDiv">${DIVISOES.map((d) => `<option value="${d.v}"${divisaoDia().join("-") === d.v ? " selected" : ""}>${d.t}</option>`).join("")}</select><p class="frase" id="pDivEx" style="margin:6px 0 0"></p></div>
         <div><label class="lbl" for="pMaxP">Vídeos do mesmo produto por dia <small>repetir muito o mesmo produto pode confundir o algoritmo</small></label><select class="inp" id="pMaxP">${[[0, "Sem limite (os principais repetem)"], [1, "1 por produto: não repetir"], [2, "No máximo 2"], [3, "No máximo 3"]].map(([v, t]) => `<option value="${v}"${maxProduto() === v ? " selected" : ""}>${t}</option>`).join("")}</select></div>
         ${sug ? `<div class="sugestao"><span class="rot">Sugestão pelo seu crescimento</span><div class="meta-num">${real(sug.valor)}</div><p class="frase">${esc(sug.motivo)}</p><button class="btn sec pequeno" type="button" id="pUsarSug">Usar a sugestão</button></div>` : `<p class="frase">Depois que você importar seus pedidos, o painel sugere uma meta pelo seu crescimento.</p>`}
@@ -2137,19 +2153,21 @@
     const l = S.rascContas || contas().map((c) => ({ ...c }));
     box.innerHTML = `<div class="card-topo"><h2>Perfis do TikTok</h2><span class="sub">tem mais de um @? Cada um com os seus pedidos, vídeos, amostras e meta</span></div>
       <ul class="lista-foco contas">
-        <li><span class="nome">${esc(nomeConta(""))}</span><span class="selo">principal</span><small>O @ dos seus dados acima. A meta dele é a de "Quanto quero vender no mês".</small></li>
+        <li><span class="nome">${esc(nomeConta(""))}</span><span class="selo">principal</span><small>O @ dos seus dados acima. As metas dele são as de "Quanto quero vender no mês" e "Vídeos por dia".</small></li>
         ${l.map((c, k) => `<li class="conta-linha"><div class="dupla"><div><label class="lbl" for="cN${k}">@ do perfil</label><input class="inp" id="cN${k}" data-conta-nome="${k}" value="${esc(c.nome || "")}" placeholder="@outroperfil"></div>
           <div><label class="lbl" for="cM${k}">Meta de vendas no mês (R$)</label><input class="inp" id="cM${k}" data-conta-meta="${k}" type="number" min="0" step="500" value="${esc(c.meta || "")}" placeholder="opcional"></div></div>
+          <div class="dupla"><div><label class="lbl" for="cV${k}">Vídeos por dia</label><input class="inp" id="cV${k}" data-conta-videos="${k}" type="number" min="1" max="60" value="${esc(c.videos || "")}" placeholder="${esc(+S.perfil.meta_videos || 15)} (igual ao principal)"></div><div></div></div>
           <button class="link" type="button" data-acao="conta-remover" data-k="${k}">tirar este perfil</button></li>`).join("")}
       </ul>
       <div class="controles" style="margin-top:12px"><button class="btn sec pequeno" type="button" data-acao="conta-add">Adicionar perfil</button><button class="btn pequeno" type="button" data-acao="conta-salvar">Salvar perfis</button></div>
       <p class="frase">Com 2 perfis ou mais, aparece um seletor no menu: veja um perfil por vez ou "Todos os perfis" somados. Na aba Importar você escolhe de qual perfil é cada extrato. Tirar um perfil não apaga os pedidos dele: eles continuam em "Todos os perfis".</p>`;
-    box.querySelectorAll("[data-conta-nome],[data-conta-meta]").forEach((i) => i.addEventListener("input", () => { S.rascContas = lerRascContas(); }));
+    box.querySelectorAll("[data-conta-nome],[data-conta-meta],[data-conta-videos]").forEach((i) => i.addEventListener("input", () => { S.rascContas = lerRascContas(); }));
   }
   function lerRascContas() {
     const l = (S.rascContas || contas()).map((c) => ({ ...c }));
     $$("#cardContas [data-conta-nome]").forEach((i) => { const k = +i.dataset.contaNome; if (l[k]) l[k].nome = i.value.trim().slice(0, 60); });
     $$("#cardContas [data-conta-meta]").forEach((i) => { const k = +i.dataset.contaMeta; if (l[k]) l[k].meta = Number(i.value) || null; });
+    $$("#cardContas [data-conta-videos]").forEach((i) => { const k = +i.dataset.contaVideos, v = parseInt(i.value, 10); if (l[k]) l[k].videos = v ? Math.min(60, Math.max(1, v)) : null; });
     return l;
   }
   function novoIdConta(l) { let n = 2; while (l.some((c) => c.id === "c" + n)) n++; return "c" + n; }
@@ -2163,7 +2181,7 @@
     const an = S.pedidos.length ? analiseProdutos().lista.slice().sort((a, b) => b.c30 - a.c30).slice(0, 3) : [];
     const cats = {}; entre(per.ini, per.fim).filter(valido).forEach((p) => { const c = CATS[p.categoria] || "Outros"; cats[c] = (cats[c] || 0) + p.g; });
     const temDados = porDia.some((v) => v > 0);
-    return { t, dias, porDia: temDados ? porDia : [3, 5, 4, 6, 5, 7, 6, 8, 7, 9, 8, 10, 9, 11], exemplo: !temDados, an, cats: Object.keys(cats).length ? cats : { "Seus produtos": 1 }, N: +S.perfil.meta_videos || 15, feitos: (S.videosHoje || []).filter((v) => v.status !== "rascunho").length };
+    return { t, dias, porDia: temDados ? porDia : [3, 5, 4, 6, 5, 7, 6, 8, 7, 9, 8, 10, 9, 11], exemplo: !temDados, an, cats: Object.keys(cats).length ? cats : { "Seus produtos": 1 }, N: metaVideos(), feitos: (S.videosHoje || []).filter((v) => v.status !== "rascunho").length };
   }
   // Menu em miniatura (aberto ou recolhido), com os mesmos tokens do menu de verdade
   function miniMenu(recolhido, comDica) {
@@ -2234,7 +2252,7 @@
     ["venda", "Quando sair a primeira venda, importar os pedidos aqui"]
   ];
   function planoComecando() {
-    const N = Math.max(1, +S.perfil.meta_videos || 15);
+    const N = Math.max(1, metaVideos());
     const l = S.amostras.filter((a) => a.decisao === "testando" || a.decisao === "escalar")
       .sort((a, b) => (a.decisao === "escalar" ? -1 : 0) - (b.decisao === "escalar" ? -1 : 0) || String(a.prazo_postar || "9").localeCompare(String(b.prazo_postar || "9")));
     const lista = []; for (let k = 0; k < N && l.length; k++) { const a = l[k % l.length]; lista.push({ produto: a.produto, bloco: "teste", tag: a.decisao === "escalar" ? "Escalar" : "" }); }
@@ -2799,10 +2817,10 @@ e logo depois as cenas, começando de novo na CENA 1. Cada roteiro tem as suas c
       else if (a === "lembrete-ligar") { t.disabled = true; try { await ativarLembrete(+$("#lembreteHora").value || 8); toast("Lembrete ligado. Mandei uma notificação de teste agora."); } catch (er) { toast(er.message || traduz(er), true); } irPara(S.tela, true); }
       else if (a === "lembrete-testar") { try { const reg = await navigator.serviceWorker.ready, sub = await reg.pushManager.getSubscription(); if (!sub) throw new Error("O lembrete não está ligado neste celular."); await chamarLembrete("testar", { endpoint: sub.endpoint }); toast("Mandei. Deve chegar em alguns segundos."); } catch (er) { toast(er.message || traduz(er), true); } }
       else if (a === "lembrete-desligar") { await desligarLembrete(); toast("Lembrete desligado neste celular."); irPara(S.tela, true); }
-      else if (a === "conta-add") { const l = lerRascContas(); l.push({ id: novoIdConta(l), nome: "", meta: null }); S.rascContas = l; desenharContas(); const ult = $$("#cardContas [data-conta-nome]").pop(); if (ult) ult.focus(); }
+      else if (a === "conta-add") { const l = lerRascContas(); l.push({ id: novoIdConta(l), nome: "", meta: null, videos: null }); S.rascContas = l; desenharContas(); const ult = $$("#cardContas [data-conta-nome]").pop(); if (ult) ult.focus(); }
       else if (a === "conta-remover") { const l = lerRascContas(); l.splice(+t.dataset.k, 1); S.rascContas = l; desenharContas(); }
       else if (a === "conta-salvar") {
-        const l = lerRascContas().map((c) => { let n = (c.nome || "").trim(); if (n && n[0] !== "@") n = "@" + n; return { id: c.id, nome: n, ...(c.meta ? { meta: c.meta } : {}) }; }).filter((c) => c.nome);
+        const l = lerRascContas().map((c) => { let n = (c.nome || "").trim(); if (n && n[0] !== "@") n = "@" + n; return { id: c.id, nome: n, ...(c.meta ? { meta: c.meta } : {}), ...(c.videos ? { videos: c.videos } : {}) }; }).filter((c) => c.nome);
         const tinha = temContas();
         await API.salvarPerfil({ contas: l }); S.perfil.contas = l; S.rascContas = null;
         if (!l.length) S.conta = ""; else if (!tinha || (S.conta !== "*" && S.conta !== "" && !l.some((c) => c.id === S.conta))) S.conta = "*";
