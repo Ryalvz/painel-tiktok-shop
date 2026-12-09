@@ -2341,13 +2341,18 @@ TEXTO NA TELA: só se for essencial para entender a cena. Senão, escreva "nenhu
 
 DURAÇÃO TOTAL ESTIMADA:
 3 GANCHOS ALTERNATIVOS: no mesmo formato e mecânica, um por linha.
-FALTA SABER: perguntas sobre o que eu preciso confirmar (ou "nada").`;
+FALTA SABER: perguntas sobre o que eu preciso confirmar (ou "nada").
+
+MAIS DE UM ROTEIRO: se eu pedir mais de um (agora ou depois, nesta conversa), comece CADA roteiro, inclusive o primeiro, com uma linha sozinha neste formato exato:
+=== ROTEIRO 1 | título curto ===
+e logo depois as cenas, começando de novo na CENA 1. Cada roteiro tem as suas cenas, a sua DURAÇÃO TOTAL ESTIMADA e os seus 3 GANCHOS ALTERNATIVOS. Não escreva "ROTEIRO" seguido de número em nenhum outro lugar (nem no mapa, nem nos comentários).`;
   }
   // Lê a copy do Claude e separa as cenas. Entende "CENA 1 / FALA: / IMAGEM:", partes "[1. GANCHO]" e títulos "1. Gancho".
   function cenasDaCopy(txt) {
-    const linhas = String(txt).replace(/\r/g, "").replace(/\*\*|__|^#+\s*/gm, "").split("\n").map((l) => l.trim());
+    const linhas = String(txt).replace(/\r/g, "").replace(/\*\*|__|^#+\s*/gm, "").split("\n").map((l) => l.trim().replace(/^={2,}\s*|\s*={2,}$/g, ""));
     const eRoteiro = (l) => /^ROTEIRO( NOVO)?\b/i.test(l), eGanchos = (l) => /^(\d+\s+)?GANCHOS (ALTERNATIVOS|PARA TESTAR)\b/i.test(l) || /^(\d+\s+)?GANCHOS?\s*:?\s*$/i.test(l), eFim = (l) => /^(RISCOS|CUIDADOS|OBSERVA|ANTES DE GRAVAR|DICAS|DURA[CÇ][AÃ]O TOTAL|FALTA SABER|O QUE TROQUEI)/i.test(l);
-    let a = linhas.findIndex(eRoteiro); a = a < 0 ? 0 : a + 1;
+    const cF = linhas.findIndex((l) => /^CENA\s*\d+\b/i.test(l));
+    let a = -1; linhas.forEach((l, k) => { if (eRoteiro(l) && (cF < 0 ? a < 0 : k < cF)) a = k; }); a = a < 0 ? 0 : a + 1;
     const c1 = linhas.findIndex((l, k) => k >= a && /^CENA\s*\d+\b/i.test(l));
     let b = linhas.findIndex((l, k) => k >= Math.max(a, c1) && (eGanchos(l) || eFim(l))); if (b < 0) b = linhas.length;
     const corpo = linhas.slice(a, b);
@@ -2422,7 +2427,8 @@ FALTA SABER: perguntas sobre o que eu preciso confirmar (ou "nada").`;
   // Uma copy pode trazer mais de um roteiro ("ROTEIRO 1", "VERSÃO 2", "OPÇÃO B"... ou a CENA 1 recomeçando). Separa cada um.
   function separarRoteiros(txt) {
     const linhas = String(txt || "").replace(/\r/g, "").split("\n");
-    const limpa = (l) => l.replace(/\*\*|__/g, "").replace(/^#+\s*/, "").trim();
+    const limpa = (l) => l.replace(/\*\*|__/g, "").replace(/^#+\s*/, "").replace(/^=+\s*|\s*=+$/g, "").trim();
+    const eMarca = (l) => /^\s*(?:\*\*)?={2,}\s*ROTEIRO\s*\d{1,2}\b/i.test(l), temMarcaFixa = linhas.some(eMarca);
     const cab = /^(?:ROTEIRO|VERS[AÃ]O|OP[CÇ][AÃ]O|VARIA[CÇ][AÃ]O|V[IÍ]DEO|COPY)(?:\s+NOVO)?\s*(?:N[ºo°.]\s*)?(\d{1,2}|[A-E])(?![\wÀ-ú])\s*[:.)\-–—]?\s*(.*)$/i;
     // "Opção N" só abre roteiro se depois dela vier a CENA 1; senão é opção (gancho, CTA) da cena em que está
     const eCena = (l) => /^CENA\s*\d+\b/i.test(l), temCena = linhas.some((l) => eCena(limpa(l)));
@@ -2432,7 +2438,7 @@ FALTA SABER: perguntas sobre o que eu preciso confirmar (ou "nada").`;
       return true;
     };
     let marcas = [];
-    linhas.forEach((l, k) => { const m = limpa(l).match(cab); if (m && !opcaoDeCena(k)) marcas.push({ k, nome: m[2].replace(/^[|:\-–—]\s*/, "").replace(/[:\-–—|]\s*$/, "").trim() }); });
+    linhas.forEach((l, k) => { const m = limpa(l).match(cab); if (m && (temMarcaFixa ? eMarca(l) : !opcaoDeCena(k))) marcas.push({ k, nome: m[2].replace(/^[|:\-–—]\s*/, "").replace(/[:\-–—|]\s*$/, "").trim() }); });
     if (marcas.length < 2) {   // sem títulos: a CENA 1 recomeçando abre um roteiro novo (sem nome: fica Roteiro 1, 2, 3)
       marcas = []; let viuCena = false;
       linhas.forEach((l, k) => { const t = limpa(l); if (/^CENA\s*0?1\b/i.test(t)) { marcas.push({ k, nome: "" }); viuCena = true; } });
@@ -2476,9 +2482,10 @@ FALTA SABER: perguntas sobre o que eu preciso confirmar (ou "nada").`;
     gravarLocal("painel-copy-forms", fica);
   }
   function formDaRef(r) {
-    const salvo = r && lerLocal("painel-copy-forms")[r.id]; if (salvo) { const { em, ...f } = salvo; return { ...FORM_PADRAO(), ...f, muda: { ...(f.muda || FORM_PADRAO().muda) } }; }
-    const f = FORM_PADRAO();
-    if (r && r.produto) { if (nomesProdutos().includes(r.produto)) { f.modo = "meu"; f.produto = r.produto; } else { f.modo = "outro"; f.outro = r.produto; } }
+    const salvo = r && lerLocal("painel-copy-forms")[r.id];
+    let f = FORM_PADRAO(); if (salvo) { const { em, ...x } = salvo; f = { ...f, ...x, muda: { ...(x.muda || f.muda) } }; }
+    const temProd = (f.modo === "meu" ? f.produto : f.modo === "outro" ? f.outro : f.mesmo || "").trim();
+    if (r && r.produto && !temProd) { if (nomesProdutos().includes(r.produto)) { f.modo = "meu"; f.produto = r.produto; } else { f.modo = "outro"; f.outro = r.produto; } }
     return f;
   }
   // Ficha do produto: o que você já escreveu sobre ele volta sozinho na próxima copy do mesmo produto
