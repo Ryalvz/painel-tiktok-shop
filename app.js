@@ -2302,6 +2302,7 @@ ETAPA 1. LIMPE E ENTENDA A REFERÊNCIA
   B) COMPARAÇÃO: uma pessoa comparando um produto antigo/comum com o novo.
   C) ESQUETE: dois ou mais personagens conversando (a mesma pessoa pode fazer todos).
 - Se for ESQUETE, reescreva a referência com o nome de quem fala no começo de cada fala (ex.: RICO:, POBRE:). Separe as falas pelo sentido, não pela pontuação.
+- Se for COMPARAÇÃO e a referência tiver mais de uma voz (um produto rebatendo o outro, "esse é o X" e "esse é o Y", "outra voz", alguém que se rende ou pergunta como comprar no fim), trate como duelo de personagens: cada produto é um personagem que fala por si, e eu gravo os dois (vídeo de clone). Escreva com o nome de quem fala, igual à esquete (ex.: COMUM:, INVISÍVEL:). O meu produto é o personagem que ganha; o outro é um produto genérico, sem marca.
 
 ETAPA 2. MAPA DA REFERÊNCIA
 Divida a referência nas partes do formato, com a fala de cada uma:
@@ -2330,13 +2331,13 @@ TÉCNICA DA COPY (antecipação, curiosidade e retenção):
 ENTREGUE, nesta ordem e sem comentários entre as cenas:
 
 FORMATO: A, B ou C, e 1 linha explicando a mecânica.
-MAPA DA REFERÊNCIA: as partes, com a fala de cada uma (na esquete, com o nome de quem fala).
+MAPA DA REFERÊNCIA: as partes, com a fala de cada uma (com personagens, com o nome de quem fala).
 O QUE TROQUEI: argumentos da referência que não servem para o meu produto e o que entrou no lugar.
 
 ROTEIRO NOVO, uma cena por parte do mapa:
 CENA 1 | [nome da parte] | [segundos]
-FALA: (na esquete, NOME: fala, uma fala por linha)
-IMAGEM: enquadramento, o que a mão faz, o que aparece do produto. Na esquete, qual personagem está em cena e o sinal visual que o diferencia (roupa, acessório, lado do quadro).
+FALA: (com personagens, na esquete ou no duelo, troque esta linha por NOME: fala, uma fala por linha, com o nome em toda fala, mesmo que seja o mesmo da fala anterior)
+IMAGEM: enquadramento, o que a mão faz, o que aparece do produto. Com personagens, qual personagem está em cena e o sinal visual que o diferencia (roupa, acessório, lado do quadro).
 TEXTO NA TELA: só se for essencial para entender a cena. Senão, escreva "nenhum".
 
 DURAÇÃO TOTAL ESTIMADA:
@@ -2484,6 +2485,7 @@ e logo depois as cenas, começando de novo na CENA 1. Cada roteiro tem as suas c
   function formDaRef(r) {
     const salvo = r && lerLocal("painel-copy-forms")[r.id];
     let f = FORM_PADRAO(); if (salvo) { const { em, ...x } = salvo; f = { ...f, ...x, muda: { ...(x.muda || f.muda) } }; }
+    if (f.modo === "meu" && f.produto && !nomesProdutos().includes(f.produto)) { f.modo = "outro"; f.outro = f.produto; f.produto = ""; }
     const temProd = (f.modo === "meu" ? f.produto : f.modo === "outro" ? f.outro : f.mesmo || "").trim();
     if (r && r.produto && !temProd) { if (nomesProdutos().includes(r.produto)) { f.modo = "meu"; f.produto = r.produto; } else { f.modo = "outro"; f.outro = r.produto; } }
     return f;
@@ -2531,7 +2533,7 @@ e logo depois as cenas, começando de novo na CENA 1. Cada roteiro tem as suas c
           <div class="card form">
             <p class="lbl">1. Qual produto?</p>
             <div class="chips">${[["mesmo", "O mesmo do vídeo"], ["meu", "Um dos meus"], ["outro", "Outro produto"]].map(([k, n]) => `<button class="chip" type="button" data-acao="ref-modo" data-v="${k}" aria-pressed="${S.refForm.modo === k}">${n}</button>`).join("")}</div>
-            ${S.refForm.modo === "meu" ? `<select class="inp" id="refProduto"><option value="">Escolha o produto</option>${nomesProdutos().map((n) => `<option${n === S.refForm.produto ? " selected" : ""}>${esc(n)}</option>`).join("")}</select>` : ""}
+            ${S.refForm.modo === "meu" ? `<select class="inp" id="refProduto"><option value="">Escolha o produto</option>${[...nomesProdutos(), ...(S.refForm.produto && !nomesProdutos().includes(S.refForm.produto) ? [S.refForm.produto] : [])].map((n) => `<option${n === S.refForm.produto ? " selected" : ""}>${esc(n)}</option>`).join("")}</select>` : ""}
             ${S.refForm.modo === "outro" ? `<input class="inp" id="refOutro" placeholder="Nome do produto" value="${esc(S.refForm.outro)}">` : ""}
             ${S.refForm.modo === "mesmo" ? `<input class="inp" id="refMesmo" placeholder="Nome do produto do vídeo (opcional, ajuda o Claude)" value="${esc(S.refForm.mesmo || "")}">` : ""}
             <p class="lbl" style="margin-top:8px">2. O que muda? <small>o resto fica igual à referência</small></p>
