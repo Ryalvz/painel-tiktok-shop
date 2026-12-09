@@ -2465,14 +2465,40 @@ FALTA SABER: perguntas sobre o que eu preciso confirmar (ou "nada").`;
     m.querySelectorAll("[data-acao]").forEach((b) => b.addEventListener("click", () => { if (b.dataset.acao === "imprimir-roteiro") window.print(); else { m.remove(); document.body.classList.remove("com-roteiro"); } }));
     m.querySelectorAll("[data-roteiro]").forEach((b) => b.addEventListener("click", () => { abrirRoteiro(txt, produto, +b.dataset.roteiro); const novo = $("#roteiroCenas"); if (novo) { novo.scrollTop = 0; const a = novo.querySelector(`[data-roteiro="${b.dataset.roteiro}"]`); if (a) a.focus(); } }));
   }
+  // Cada referência guarda o seu formulário (produto, o que muda, o que sei) neste aparelho
+  const FORM_PADRAO = () => ({ modo: "mesmo", produto: "", outro: "", mesmo: "", muda: { gancho: true, jeito: true, antecipacao: true }, sabe: "" });
+  const lerLocal = (k) => { try { return JSON.parse(localStorage.getItem(k) || "{}") || {}; } catch (_) { return {}; } };
+  const gravarLocal = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} };
+  function guardarForm() {
+    if (!S.refSel || !S.refForm) return; const l = lerLocal("painel-copy-forms"); l[S.refSel] = { ...S.refForm, em: Date.now() };
+    const ks = Object.keys(l).sort((a, b) => (l[b].em || 0) - (l[a].em || 0)), fica = {}; ks.slice(0, 300).forEach((k) => { fica[k] = l[k]; });
+    gravarLocal("painel-copy-forms", fica);
+  }
+  function formDaRef(r) {
+    const salvo = r && lerLocal("painel-copy-forms")[r.id]; if (salvo) { const { em, ...f } = salvo; return { ...FORM_PADRAO(), ...f, muda: { ...(f.muda || FORM_PADRAO().muda) } }; }
+    const f = FORM_PADRAO();
+    if (r && r.produto) { if (nomesProdutos().includes(r.produto)) { f.modo = "meu"; f.produto = r.produto; } else { f.modo = "outro"; f.outro = r.produto; } }
+    return f;
+  }
+  // Ficha do produto: o que você já escreveu sobre ele volta sozinho na próxima copy do mesmo produto
+  const chaveProd = (n) => String(n || "").trim().toLowerCase().replace(/\s+/g, " ");
+  function guardarFicha() { const n = chaveProd(prodModelado()), t = (S.refForm.sabe || "").trim(); if (!n || !t) return; const l = lerLocal("painel-fichas-produto"); l[n] = t.slice(0, 3000); gravarLocal("painel-fichas-produto", l); S.refForm.auto = ""; }
+  function preencherFicha() {
+    const f = S.refForm, n = chaveProd(prodModelado()), fichas = lerLocal("painel-fichas-produto");
+    const doAuto = f.auto && (f.sabe || "").trim() === (fichas[f.auto] || "").trim();   // o texto ainda é o que veio sozinho de outro produto
+    if ((f.sabe || "").trim() && !doAuto) return false;
+    if (doAuto && n === f.auto) return false;
+    const nova = n ? fichas[n] || "" : "";
+    f.sabe = nova; f.auto = nova ? n : ""; guardarForm(); return !!nova;
+  }
   async function telaCriar(el) {
-    S.refForm = S.refForm || { modo: "mesmo", produto: "", outro: "", muda: { gancho: true, jeito: true, antecipacao: true }, sabe: "" };
     const refs = S.refs || [], base = S.refProd ? refs.filter((x) => x.produto === S.refProd) : refs, prontas = base.filter((r) => r.copy).length;
     let lista = S.refFiltro === "prontas" ? base.filter((r) => r.copy) : S.refFiltro === "sem" ? base.filter((r) => !r.copy) : S.refFiltro === "gravar" ? base.filter((r) => r.copy && !r.gravado_em) : S.refFiltro === "gravadas" ? base.filter((r) => r.gravado_em) : base;
     const prodsRef = [...new Set(refs.map((x) => x.produto).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt-BR"));
     const aGravar = base.filter((x) => x.copy && !x.gravado_em).length, gravadas = base.filter((x) => x.gravado_em).length;
     if (S.refBusca) { const b = S.refBusca.toLowerCase(); lista = lista.filter((r) => (tituloDa(r) + " " + (r.autor || "") + " " + (r.texto || "")).toLowerCase().includes(b)); }
     const r = refs.find((x) => x.id === S.refSel);
+    if (S.refFormDe !== (S.refSel || "") || !S.refForm) { S.refForm = formDaRef(r); S.refFormDe = S.refSel || ""; if (r) preencherFicha(); }
     const temClaude = !!(await usarClaude());
     el.innerHTML = `<div class="cabeca"><div><h1>Criar</h1><p>Pegue um vídeo de TikTok Shop que deu certo: mantenha a estrutura, o tom e a ordem, e troque o produto, a dor e o cenário.</p></div></div>
       <div class="grade criar">
@@ -2503,6 +2529,7 @@ FALTA SABER: perguntas sobre o que eu preciso confirmar (ou "nada").`;
             <p class="lbl" style="margin-top:8px">2. O que muda? <small>o resto fica igual à referência</small></p>
             <div class="muda">${MUDA.map(([k, n, d]) => `<label><input type="checkbox" data-muda="${k}"${S.refForm.muda[k] ? " checked" : ""}><span><b>${n}</b><small>${d}</small></span></label>`).join("")}</div>
             <p class="lbl" style="margin-top:8px">3. O que você sabe do produto <small>opcional: preço, diferencial, o que vem na caixa</small></p>
+            ${S.refForm.auto ? `<p class="frase" id="refSabeAviso" style="margin:-2px 0 6px">Preenchido com o que você já escreveu sobre este produto. Pode mudar ou apagar.</p>` : ""}
             <textarea class="inp" id="refSabe" rows="2" placeholder="Ex.: (preço) no carrinho, bateria de (horas), vem com (itens)">${esc(S.refForm.sabe)}</textarea>
             <div class="controles" style="justify-content:flex-end">
               ${temClaude ? `<button class="btn" type="button" data-acao="gerar"${r.texto ? "" : " disabled"}>Gerar com o Claude</button>` : ""}
@@ -2533,11 +2560,13 @@ FALTA SABER: perguntas sobre o que eu preciso confirmar (ou "nada").`;
     $("#refBusca").addEventListener("input", (e) => { S.refBusca = e.target.value; clearTimeout(telaCriar.t); telaCriar.t = setTimeout(() => telaCriar(el).then(() => { const b = $("#refBusca"); b.focus(); b.setSelectionRange(b.value.length, b.value.length); }), 250); });
     if (r) {
       const guardaProd = async () => { const pm2 = prodModelado(); if (!r.copy || !pm2 || pm2 === r.produto) return; r.produto = pm2; try { await API.salvarReferencia(r); toast(`Copy guardada em "${pm2.slice(0, 40)}".`); telaCriar(el); } catch (er) { toast(traduz(er), true); } };
-      const p = $("#refProduto"); if (p) p.addEventListener("change", () => { S.refForm.produto = p.value; guardaProd(); });
-      const pm = $("#refMesmo"); if (pm) { pm.addEventListener("input", () => { S.refForm.mesmo = pm.value.trim(); }); pm.addEventListener("change", guardaProd); }
-      const o = $("#refOutro"); if (o) { o.addEventListener("input", () => { S.refForm.outro = o.value; }); o.addEventListener("change", guardaProd); }
-      $("#refSabe").addEventListener("input", (e) => { S.refForm.sabe = e.target.value; });
-      $$("[data-muda]").forEach((c) => c.addEventListener("change", () => { S.refForm.muda[c.dataset.muda] = c.checked; }));
+      // trocou o produto: traz o que você já escreveu sobre ele
+      const ficha = () => { const antes = S.refForm.sabe; preencherFicha(); if (S.refForm.sabe !== antes) { const ta = $("#refSabe"); if (ta) ta.value = S.refForm.sabe; } const av = $("#refSabeAviso"); if (av) av.hidden = !S.refForm.auto; else if (S.refForm.auto) telaCriar(el); };
+      const p = $("#refProduto"); if (p) p.addEventListener("change", () => { S.refForm.produto = p.value; guardarForm(); ficha(); guardaProd(); });
+      const pm = $("#refMesmo"); if (pm) { pm.addEventListener("input", () => { S.refForm.mesmo = pm.value.trim(); guardarForm(); }); pm.addEventListener("change", () => { ficha(); guardaProd(); }); }
+      const o = $("#refOutro"); if (o) { o.addEventListener("input", () => { S.refForm.outro = o.value; guardarForm(); }); o.addEventListener("change", () => { ficha(); guardaProd(); }); }
+      $("#refSabe").addEventListener("input", (e) => { S.refForm.sabe = e.target.value; guardarFicha(); guardarForm(); const av = $("#refSabeAviso"); if (av) av.hidden = true; });
+      $$("[data-muda]").forEach((c) => c.addEventListener("change", () => { S.refForm.muda[c.dataset.muda] = c.checked; guardarForm(); }));
     }
   }
   /* ---------- REFERÊNCIAS: pastas por produto ou tema, com vídeos, ideias, anotações e roteiro ---------- */
@@ -2662,8 +2691,7 @@ FALTA SABER: perguntas sobre o que eu preciso confirmar (ou "nada").`;
         const k = t.dataset.k, passos = { ...(S.perfil.passos || {}) }; passos[k] = !passos[k];
         await API.salvarPerfil({ passos }); S.perfil.passos = passos; irPara("hoje");
       } else if (a === "ref") {
-        S.refSel = t.dataset.id; const rr = (S.refs || []).find((x) => x.id === S.refSel);
-        if (rr && rr.produto) { const meus = nomesProdutos(); S.refForm = { ...(S.refForm || {}), muda: (S.refForm && S.refForm.muda) || { gancho: true, jeito: true, antecipacao: true }, sabe: (S.refForm && S.refForm.sabe) || "", ...(meus.includes(rr.produto) ? { modo: "meu", produto: rr.produto } : { modo: "outro", outro: rr.produto }) }; }
+        S.refSel = t.dataset.id;
         irPara("criar");
       }
       else if (a === "pasta") { S.pastaSel = t.dataset.id; irPara("referencias"); }
@@ -2710,7 +2738,7 @@ FALTA SABER: perguntas sobre o que eu preciso confirmar (ou "nada").`;
       else if (a === "vid-per") { S.vidPer = t.dataset.v; irPara("videos", true); }
       else if (a === "video-det") { if (e.target.closest("a")) return; abrirVideo(t.dataset.id); }
       else if (a === "ref-filtro") { S.refFiltro = t.dataset.v; irPara("criar", true); }
-      else if (a === "ref-modo") { const ta = $("#refCopy"); if (ta) S.rascunhoCopy = { id: S.refSel, v: ta.value }; S.refForm.modo = t.dataset.v; irPara("criar", true); }
+      else if (a === "ref-modo") { const ta = $("#refCopy"); if (ta) S.rascunhoCopy = { id: S.refSel, v: ta.value }; S.refForm.modo = t.dataset.v; guardarForm(); preencherFicha(); irPara("criar", true); }
       else if (a === "atualizar-refs") { S.refs = await API.referencias(); const r2 = S.refs.find((x) => x.id === S.refSel); toast(r2 && r2.texto ? "Texto chegou. Agora é só gerar." : "Ainda sem texto. Espere o Claude terminar e clique de novo."); irPara("criar", true); }
       else if (a === "fechar-roteiro") { const m = $("#roteiroCenas"); if (m) m.remove(); document.body.classList.remove("com-roteiro"); }
       else if (a === "imprimir-roteiro") { window.print(); }
