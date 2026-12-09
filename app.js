@@ -435,6 +435,9 @@
         }
       });
     }
+    // exemplo de primeira venda: produto que nunca tinha vendido e vendeu nos últimos 2 dias
+    [[-1, "14:12"], [0, "20:41"]].forEach(([dd, hm], j) => B.pedidos.push({ pedido_id: String(5900000000000000000n + BigInt(j + 1)), sku_id: "1729000099", produto_id: "1730000000999", produto: "Umidificador de ar chama 3D", loja: "Casa Prática Store", conta: "",
+      itens: 1, reembolsados: 0, status: "Pendente", tipo_conteudo: "Vídeo", conteudo_id: conteudos[0][0], gmv: 119.9, comissao_est: 17.99, comissao_real: null, data: `${somaDias(fimDados, dd)}T${hm}:00`, liquidado_em: null }));
     B.pedidos.sort((a, b) => a.data.localeCompare(b.data));
     if (/vazio/.test(location.search)) { B.pedidos = []; B.amostras = []; B.semVendas = true; } // exemplo de quem ainda não vende
     B.importacoes.push({ id: B.id++, arquivo: "affiliate_orders_exemplo.xlsx", periodo_ini: iniDados, periodo_fim: fimDados, linhas: B.pedidos.length, novas: B.pedidos.length, atualizadas: 0, importado_em: new Date().toISOString() });
@@ -831,6 +834,16 @@
   const PREF_EST = /^estoque:/;                  // dependem da lista de vídeos E de uma foto do estoque recente (até 24 h)
   const estoqueConfiavel = (vidsOk) => { const x = situacaoEstoque(); return !!(vidsOk && x.ok && x.avisa); };
   const podeMexerAviso = (pref, vidsOk, estOk) => (PREF_EST.test(pref) ? estOk : vidsOk || !PREF_VIDS.test(pref));
+  function primeirasVendas() {
+    const fim = S.ultimo || somaDias(hojeISO(), -1), ini = somaDias(fim, -6);
+    let menor = ""; const m = new Map();
+    S.pedidos.forEach((p) => { if (!valido(p)) return; if (!menor || p.dia < menor) menor = p.dia;
+      const x = m.get(p.chave); if (!x || p.dia < x.dia) m.set(p.chave, { chave: p.chave, nome: p.nome, dia: p.dia }); });
+    const l = [...m.values()].filter((x) => x.dia >= ini && x.dia <= fim && menor && menor <= somaDias(x.dia, -30));
+    l.forEach((x) => { const ids = new Set(); x.c = 0;
+      S.pedidos.forEach((p) => { if (p.chave === x.chave && valido(p) && p.dia >= x.dia) { ids.add(p.pedido_id); x.c += p.c; } }); x.ped = ids.size || 1; });
+    return l.sort((a, b) => (a.dia < b.dia ? 1 : -1)).slice(0, 10);
+  }
   function avisosAtuais(vidsOk) {
     const h = hojeISO(), l = [], estOk = estoqueConfiavel(vidsOk), add = (x) => { if (podeMexerAviso(x.pref, vidsOk, estOk)) l.push({ prioridade: 1, dados: {}, ...x }); };
     const av = calcAvisos();
@@ -843,6 +856,9 @@
       ? { pref: `amostra:${a.id}:concluido`, categoria: "oportunidade", titulo: a.produto, tela: "amostras", texto: `Teste concluído: postou ${plural(t.post, "vídeo", "vídeos")} (o teste era de ${t.meta}) e vendeu ${plural(t.ped, "pedido", "pedidos")}. Decida em Amostras: escalar ou monitorar.` }
       : { pref: `amostra:${a.id}:parar`, categoria: "rotina", titulo: a.produto, tela: "amostras", texto: `Pare de testar: postou ${plural(t.post, "vídeo", "vídeos")} (o teste era de ${t.meta}) e não vendeu nada. Mude para Pausar em Amostras.` }));
     if (S.pedidos.length) {
+      // primeira venda de um produto: o primeiro pedido dele em todo o histórico foi nos últimos 7 dias (só com 30 dias de histórico antes, para não confundir com o começo do extrato)
+      primeirasVendas().forEach((x) => add({ pref: `primeira:${x.chave}`, categoria: "oportunidade", titulo: x.nome, tela: "produtos", dados: { evento: true },
+        texto: `Primeira venda: ${plural(x.ped, "pedido", "pedidos")} desde ${dataBR(x.dia)}, ${real(x.c)} de comissão. Produto novo vendendo: veja se vale gravar mais.` }));
       foco(analiseProdutos()).apostas.forEach((x) => add({ pref: `oport:${x.tend}:${x.chave}`, categoria: "oportunidade", titulo: x.nome, tela: "produtos",
         texto: `${x.tend}: ${real(x.a)} nos últimos ${S.janela} dias${x.b ? ` contra ${real(x.b)} antes` : ""}, em pelo menos 3 dias diferentes. Grave mais desse.` }));
     }
