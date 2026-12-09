@@ -2278,52 +2278,75 @@
   const tituloDa = (r) => r.titulo || (r.texto ? r.texto.split(/\s+/).slice(0, 12).join(" ") + "…" : "Referência TikTok Shop");
   function nomesProdutos() { return [...new Set([...analiseProdutos().lista.map((x) => x.nome), ...S.amostras.map((a) => a.produto)])]; }
   function pedidoCopy(r) {
-    const f = S.refForm, muda = MUDA.filter(([k]) => f.muda[k]).map(([, n, d]) => `- ${n} (${d})`);
-    const produto = f.modo === "mesmo" ? (f.mesmo ? f.mesmo : "o mesmo produto da referência (descubra pelo texto; se o texto não disser o nome, use [nome do produto])") : f.modo === "meu" ? (f.produto || "[escolha o produto]") : (f.outro || "[escreva o produto]");
-    return `Você vai modelar a copy de um vídeo de TikTok Shop que deu certo. Mantenha a estrutura, a ordem e o tom da referência.
+    const f = S.refForm, muda = MUDA.filter(([k]) => f.muda[k]).map(([, n, d]) => `${n} (${d})`);
+    const produto = f.modo === "mesmo" ? (f.mesmo ? f.mesmo : "o mesmo produto da referência (descubra pelo texto; se o texto não disser o nome, pergunte em FALTA SABER)") : f.modo === "meu" ? (f.produto || "[escolha o produto]") : (f.outro || "[escreva o produto]");
+    const sei = f.modo === "mesmo"
+      ? `é o MESMO produto da referência: pode usar as características e os números que a pessoa fala sobre o produto (não as ofertas, datas e preços dela).${f.sabe ? " Além disso: " + f.sabe : ""}`
+      : (f.sabe || "só o nome. O que faltar, pergunte em FALTA SABER.");
+    return `Você vai modelar a copy de um vídeo de TikTok Shop que deu certo, para eu gravar com o meu produto.
+Copie a MECÂNICA da referência (formato, ordem, tipo de gancho, ritmo, onde fica a virada), nunca os argumentos de venda dela.
 
-REFERÊNCIA (o que a pessoa fala no vídeo):
+REFERÊNCIA (transcrição automática do que é falado; pode ter erros, palavras sem sentido e falas de pessoas diferentes misturadas):
 """
 ${r.texto || "[cole o texto do vídeo]"}
 """
 
 PRODUTO DO MEU VÍDEO: ${produto}
+O QUE EU SEI DO PRODUTO: ${sei}
+O QUE EU QUERO MUDAR (o resto segue a referência): ${muda.length ? muda.join("; ") : "só o produto"}
 
-O QUE MUDA (o resto fica igual à referência):
-${muda.length ? muda.join("\n") : "- só o produto"}
+ETAPA 1. LIMPE E ENTENDA A REFERÊNCIA
+- Corrija erros óbvios de transcrição e ignore palavras sem sentido (música transcrita errado, nome de marca deformado).
+- Descubra o FORMATO, escolhendo um:
+  A) APRESENTADOR: uma pessoa falando direto com a câmera sobre um produto.
+  B) COMPARAÇÃO: uma pessoa comparando um produto antigo/comum com o novo.
+  C) ESQUETE: dois ou mais personagens conversando (a mesma pessoa pode fazer todos).
+- Se for ESQUETE, reescreva a referência com o nome de quem fala no começo de cada fala (ex.: RICO:, POBRE:). Separe as falas pelo sentido, não pela pontuação.
 
-O QUE EU SEI DO PRODUTO: ${f.modo === "mesmo"
-  ? `é o MESMO produto da referência: use as características, números, benefícios e o que vem na caixa que a pessoa fala no vídeo, sem inventar nada além disso.${f.sabe ? " Além disso: " + f.sabe : ""} Deixe [entre colchetes] só o que é pessoal meu (minha história, minha reação) e o que a loja mostra (preço, cupom, frete).`
-  : (f.sabe || "nada além do nome; o que faltar, deixe [entre colchetes]")}
+ETAPA 2. MAPA DA REFERÊNCIA
+Divida a referência nas partes do formato, com a fala de cada uma:
+- APRESENTADOR: gancho, dor, demonstração, prova, CTA.
+- COMPARAÇÃO: gancho, dores do produto antigo, o novo resolvendo cada dor, extra (caixa, acessório), CTA.
+- ESQUETE: personagens e o contraste entre eles, provocação, exibição do produto, fala que arma a virada, VIRADA, CTA.
+Diga em 1 frase o que prende a atenção no gancho e, se houver, onde está a virada.
 
-ENTREGUE, em português do Brasil, nesta ordem:
-MAPA DA REFERÊNCIA: as partes do vídeo numeradas (gancho, problema, demonstração, prova, chamada pro carrinho), com os segundos de cada uma. Calcule pelos números de palavras: palavras ÷ 3,25 = segundos.
-POR QUE PRENDE: 1 frase sobre o gancho.
-ROTEIRO NOVO: pronto para gravar, mesmo tamanho da referência, dividido em cenas. Use EXATAMENTE este formato, uma cena por parte do mapa, sem comentários entre as cenas:
-CENA 1
-FALA: o que eu falo, do jeito que eu falo
-IMAGEM: o que aparece na tela (enquadramento, produto, demonstração)
-TEXTO NA TELA: só se tiver (na cena 1, a headline do gancho)
-3 GANCHOS ALTERNATIVOS: um por linha.
-
-PERSONAGENS: a transcrição vem sem marcar quem fala, então descubra pelo sentido se a referência é uma conversa entre 2 ou mais personagens (ex.: dois produtos discutindo, "esse é o X" e "esse é o Y", um rebatendo o outro, alguém que é convencido no fim). Se for, mantenha os personagens e os papéis: eu gravo todos (vídeo de clone). O meu produto é o personagem que ganha a discussão; o outro é um produto genérico, sem marca. No MAPA, diga quem é cada personagem. Nas cenas, troque a linha FALA por uma linha para cada fala, começando pelo nome, e repita o nome em toda cena, mesmo que seja o mesmo da cena anterior:
-PERSONAGEM A (o que ele segura ou faz): fala dele
-PERSONAGEM B: fala dele
-Nunca junte duas falas na mesma linha. Se for uma pessoa só falando, use FALA: normal.
+ETAPA 3. ADAPTE PARA O MEU PRODUTO
+- Mantenha o formato, a ordem das partes, o tipo de gancho e a posição da virada.
+- Troque cada dor e cada benefício pelo equivalente que O MEU produto resolve. Se um argumento da referência não serve para o meu produto, troque e avise qual trocou e por quê.
+- Use SÓ os benefícios, números e preços que estão em "O QUE EU SEI DO PRODUTO". Não copie números, marcas, datas nem ofertas da referência (Black Friday, metade do preço etc.).
+- Se faltar uma informação necessária (preço para a virada, produto de comparação, se tem microfone), não invente e não deixe lacuna: liste as perguntas no fim, em "FALTA SABER", e escreva a cena com a opção mais segura.
+- ESQUETE: a virada só aparece depois da exibição; nenhuma fala anterior pode entregar o desfecho. Os personagens e o contraste entre eles continuam os mesmos, a não ser que eu peça para mudar.
+- COMPARAÇÃO: diga qual produto antigo/comum eu devo mostrar no "antes".
+- Linguagem: português do Brasil falado, natural, de quem conversa com amigo. Nada de frase genérica de propaganda ("olha essa qualidade", "simplesmente incrível"). Cada fala tem que ser específica do produto.
+- Tamanho: parecido com o da referência. Calcule a duração por palavras ÷ 3,25 = segundos e informe o total.
+- Nada de promessa de cura, resultado garantido ou urgência que a loja não deu.
 ${f.muda.antecipacao ? `
 TÉCNICA DA COPY (antecipação, curiosidade e retenção):
 - Abra com um Big Hook: a promessa central que faz a pessoa querer ver até o fim. Use curiosidade, contraste, surpresa, um problema do dia a dia, uma descoberta inesperada, uma demonstração intrigante ou uma quebra de expectativa.
 - Não entregue tudo no começo. Siga a ordem: desperta curiosidade, cria expectativa, desenvolve a situação, traz informação nova, entrega a descoberta prometida, liga a descoberta ao benefício e ao carrinho.
 - Toda curiosidade aberta é respondida no próprio vídeo, com algo que valha a espera. Nada de suspense sem recompensa.
 - A retenção trabalha pra venda: a descoberta é um benefício ou diferencial real do produto, e logo depois vem a chamada pro carrinho.
-- Não é listar características: é uma história curta que faz a pessoa querer saber o que vem a seguir.
 ` : ""}
-REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre colchetes] para eu ajustar. Não copie frases da referência, só a estrutura. Nada de promessa de cura, resultado garantido, preço de antes falso ou urgência que a loja não deu. Não invente preço nem característica: o que não souber fica [entre colchetes]. Se eu pedir mais de um roteiro, abra cada um com uma linha ROTEIRO 1, ROTEIRO 2 (e assim por diante), cada um com as suas cenas. Sem emoji e sem travessão.`;
+ENTREGUE, nesta ordem e sem comentários entre as cenas:
+
+FORMATO: A, B ou C, e 1 linha explicando a mecânica.
+MAPA DA REFERÊNCIA: as partes, com a fala de cada uma (na esquete, com o nome de quem fala).
+O QUE TROQUEI: argumentos da referência que não servem para o meu produto e o que entrou no lugar.
+
+ROTEIRO NOVO, uma cena por parte do mapa:
+CENA 1 | [nome da parte] | [segundos]
+FALA: (na esquete, NOME: fala, uma fala por linha)
+IMAGEM: enquadramento, o que a mão faz, o que aparece do produto. Na esquete, qual personagem está em cena e o sinal visual que o diferencia (roupa, acessório, lado do quadro).
+TEXTO NA TELA: só se for essencial para entender a cena. Senão, escreva "nenhum".
+
+DURAÇÃO TOTAL ESTIMADA:
+3 GANCHOS ALTERNATIVOS: no mesmo formato e mecânica, um por linha.
+FALTA SABER: perguntas sobre o que eu preciso confirmar (ou "nada").`;
   }
   // Lê a copy do Claude e separa as cenas. Entende "CENA 1 / FALA: / IMAGEM:", partes "[1. GANCHO]" e títulos "1. Gancho".
   function cenasDaCopy(txt) {
     const linhas = String(txt).replace(/\r/g, "").replace(/\*\*|__|^#+\s*/gm, "").split("\n").map((l) => l.trim());
-    const eRoteiro = (l) => /^ROTEIRO( NOVO)?\b/i.test(l), eGanchos = (l) => /^(\d+\s+)?GANCHOS?( ALTERNATIVOS| PARA TESTAR)?\b/i.test(l), eFim = (l) => /^(RISCOS|CUIDADOS|OBSERVA|ANTES DE GRAVAR|DICAS)/i.test(l);
+    const eRoteiro = (l) => /^ROTEIRO( NOVO)?\b/i.test(l), eGanchos = (l) => /^(\d+\s+)?GANCHOS?( ALTERNATIVOS| PARA TESTAR)?\b/i.test(l), eFim = (l) => /^(RISCOS|CUIDADOS|OBSERVA|ANTES DE GRAVAR|DICAS|DURA[CÇ][AÃ]O TOTAL|FALTA SABER|O QUE TROQUEI)/i.test(l);
     let a = linhas.findIndex(eRoteiro); a = a < 0 ? 0 : a + 1;
     let b = linhas.findIndex((l, k) => k >= a && (eGanchos(l) || eFim(l))); if (b < 0) b = linhas.length;
     const corpo = linhas.slice(a, b);
@@ -2347,6 +2370,11 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
     // (Personagem A, fone na mão) "fala" (B) "fala": marcas no meio do texto. A letra sozinha só vale se a copy nomear personagem.
     const reMarca = /(^|[\s"”“.!?])\(\s*(?:(personagem)\s*([A-D]|\d{1,2})|([A-D]))\s*(?:[,:–-]\s*([^)]{1,120}))?\)\s*:?\s*/gi;
     const temPers = /\(\s*personagem\s*(?:[A-D]|\d{1,2})\s*[,):–-]/i.test(txt) || /^\W*personagem\s*[A-D]\b/im.test(txt) || (/\(A\)/.test(txt) && /\(B\)/.test(txt));
+    // ESQUETE: "RICO: fala" ou "POBRE (de boné): fala", nome todo em maiúsculas
+    const reNome = /^([A-ZÁÉÍÓÚÂÊÔÃÕÇ][A-ZÁÉÍÓÚÂÊÔÃÕÇ0-9]{1,15}(?: [A-ZÁÉÍÓÚÂÊÔÃÕÇ0-9]{1,15}){0,2})\s*(?:\(([^)]{1,40})\))?\s*:\s*(.+)$/;
+    // só vale como personagem se a copy tiver pelo menos 2 nomes diferentes falando (senão "OLHA: ..." viraria personagem)
+    const nomesLivres = new Set(corpo.map((l) => l.replace(/^FALA\s*:\s*/i, "").match(reNome)).filter(Boolean).map((x) => x[1]).filter((n) => !/^(FALA|IMAGEM|TEXTO NA TELA|TEXTO|TELA|CENA|VISUAL|[ÁA]UDIO|CTA|GANCHO|DICA|OBS|NOTA|PRODUTO|PRE[CÇ]O)$/.test(n)));
+    if (nomesLivres.size < 2) nomesLivres.clear();
     const solta = (t) => { const v = t.trim(), m = v.match(/^["“]([^"“”]*)["”]$/); return m ? m[1].trim() : v; };
     const poeUma = (t, q) => { if (!t) return; atual.fala.push(t); atual.vozes.push({ q, t }); };
     const poeFala = (t) => {
@@ -2354,6 +2382,7 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
       // PERSONAGEM A: "..." PERSONAGEM B: "..." na mesma linha (depois de aspas ou ponto)
       const junto = t.replace(reJunto, "$1\u0001"); if (junto !== t) { junto.split("\u0001").forEach(poeFala); return; }
       let m; if ((m = t.match(rePers))) { quem = nomePers(m); t = m[4]; }
+      else if ((m = t.match(reNome)) && nomesLivres.has(m[1]) && !/^(FALA|IMAGEM|TEXTO NA TELA|TEXTO|TELA|CENA|VISUAL|[ÁA]UDIO|CTA|GANCHO|DICA|OBS|NOTA|PRODUTO|PRE[CÇ]O)$/.test(m[1])) { quem = m[1].toLowerCase().replace(/(^|\s)\S/g, (x) => x.toUpperCase()) + (m[2] ? ` (${m[2].trim()})` : ""); t = m[3]; }
       if (!t) return;
       if (!temPers) { poeUma(quem ? solta(t) : t, quem); return; }
       let fim = 0, achou = false;
@@ -2368,7 +2397,7 @@ REGRAS: entregue tudo agora, sem fazer perguntas antes: o que faltar fica [entre
     corpo.forEach((l) => {
       if (!l || meta(l)) return;
       if (temMarca && !atual && !marcaCena(l) && !marcaParte(l)) return;   // comentário do Claude antes da primeira cena
-      if (marcaCena(l)) { nova(""); const resto = l.replace(/^CENA\s*\d+\s*[|:.)–—-]?\s*/i, ""); if (resto) atual.parte = resto; return; }
+      if (marcaCena(l)) { nova(""); const resto = l.replace(/^CENA\s*\d+\s*[|:.)–—-]?\s*/i, "").replace(/\s*\|\s*/g, " · ").replace(/^[\[(]|[\])]$/g, ""); if (resto) atual.parte = resto; return; }
       if (atual && (modo === "imagem" || modo === "texto") && !/^(FALA|IMAGEM|TELA|VISUAL|TEXTO NA TELA)\b.*:/i.test(l) && !reOpcao.test(l) && !marcaParte(l) && !/^[-–—_*]{3,}$/.test(l)) { atual[modo].push(l); return; }
       if (marcaParte(l)) { nova(l.replace(/^\[|\]$/g, "").replace(/^\d+\s*[.)-]\s*/, "").replace(/:$/, "").trim()); return; }
       if (!atual) nova("");
