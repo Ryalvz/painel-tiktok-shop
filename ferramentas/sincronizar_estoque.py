@@ -149,6 +149,7 @@ def main() -> int:
     ap.add_argument("--hoje", help="AAAA-MM-DD (só para testes)")
     a = ap.parse_args()
     hoje = dt.date.fromisoformat(a.hoje) if a.hoje else dt.date.today()
+    lido_em = dt.datetime.now(dt.timezone.utc).isoformat()   # hora da leitura: o banco recusa foto mais velha que a atual
 
     try:
         itens, repetidos = ler_pastas(Path(a.pasta).expanduser(), hoje)
@@ -179,7 +180,10 @@ def main() -> int:
         return 3
     try:
         token, chave = ler_token(), chave_publica()
-        r = rpc("sincronizar_estoque", {"p_token": token, "p_arquivos": itens, "p_origem": a.origem, "p_confirmar_vazio": bool(a.confirmar_vazio)}, chave)
+        r = rpc("sincronizar_estoque", {"p_token": token, "p_arquivos": itens, "p_origem": a.origem, "p_confirmar_vazio": bool(a.confirmar_vazio), "p_lido_em": lido_em}, chave)
+        if isinstance(r, dict) and r.get("ok") is False:
+            log(f"IGNORADO {resumo}: {r.get('motivo')}")
+            return 0
         log(f"OK {resumo} -> {r}")
         return 0
     except Exception as e:

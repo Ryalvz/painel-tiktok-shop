@@ -664,7 +664,9 @@
   /* Estoque por arquivo: a foto das pastas do Mac (agendar/ e agendados/) que a sincronização manda.
      Prontos = arquivos em agendar/. Agendados = arquivos em agendados/ com data de hoje em diante
      (os de hoje saem quando a agenda do painel mostra que já foram ao ar). Estoque = prontos + agendados.
-     Postados = só histórico (o que passou pelo agendador nos últimos 14 dias): não entra na previsão. */
+     Postados = só histórico (o que passou pelo agendador nos últimos 14 dias): não entra na previsão.
+     Alerta só para produto com PUBLICAÇÃO PLANEJADA (vídeo na agenda que ainda vai acontecer, ou arquivo
+     em agendados/ de hoje em diante). Produto que só aparece no histórico de 14 dias ou em plano que já passou: mostra, sem alerta. */
   const ESTOQUE_VELHO_H = 3, ESTOQUE_SEM_AVISO_H = 24;   // depois de 3 h avisa que está desatualizado; depois de 24 h não gera alerta de estoque
   function situacaoEstoque() {
     if (S.estSemTabela) return { ok: false, motivo: "sem-tabela" };
@@ -700,9 +702,10 @@
   function estoqueVideos() {
     const sit = situacaoEstoque(); if (!sit.ok) return [];   // sem foto válida: não mostra zero nem gera alerta
     const h = hojeISO(), ini = somaDias(h, -13), porDia = porDiaProduto(), produto = mapaProdutos(), grupos = new Map();
+    const agora = new Date(), agoraHM = `${pad(agora.getHours())}:${pad(agora.getMinutes())}`;
     const grupo = (nome) => {
       const p = produto(nome), k = p ? p.chave : "arq:" + normNome(nome);   // nome desconhecido: grupo só dele, sem juntar com outro
-      if (!grupos.has(k)) grupos.set(k, { chave: k, nome: p ? p.nome : nome, vinculado: !!p, nomes: new Set(), prontos: 0, agPorDia: new Map(), postados: 0, noArHoje: 0, ativo: false });
+      if (!grupos.has(k)) grupos.set(k, { chave: k, nome: p ? p.nome : nome, vinculado: !!p, nomes: new Set(), prontos: 0, agPorDia: new Map(), postados: 0, noArHoje: 0, ativo: false, planejadosAgenda: 0 });
       const g = grupos.get(k); g.nomes.add(nome); return g;
     };
     (S.est.arquivos || []).forEach((a) => {
@@ -717,14 +720,18 @@
       if (v.data >= ini) g.ativo = true;
       if (st === "postado" && v.data >= ini && v.data <= h) g.postados++;
       if (st === "postado" && v.data === h && v.hora) g.noArHoje++;
+      // publicação planejada = ainda vai acontecer: agendado que não foi ao ar, ou rascunho de amanhã em diante / de hoje com horário que não passou
+      if (st === "agendado" || (st === "rascunho" && (v.data > h || (v.data === h && (!v.hora || v.hora.slice(0, 5) > agoraHM))))) g.planejadosAgenda++;
     });
     return [...grupos.values()].map((g) => {
       const agHoje = g.agPorDia.get(h) || 0; let agendados = 0;
       g.agPorDia.forEach((n, d) => { agendados += d === h ? Math.max(0, n - g.noArHoje) : n; });
       const disponivel = g.prontos + agendados, dias = diasCobertos(porDia, g.prontos, g.agPorDia, Math.max(agHoje, g.noArHoje), h), ate = dias ? somaDias(h, dias - 1) : "";
       const texto = dias === 0 ? "acabou: nada para hoje" : dias === 1 ? "só cobre hoje" : dias === 2 ? "cobre até amanhã" : dias >= 366 ? "cobre mais de um ano" : `cobre ${dias} dias, até ${dataBR(ate)}`;
-      return { ...g, agendados, disponivel, dias, ate, porDia, texto, alerta: g.vinculado && (g.ativo || disponivel > 0) && dias < 3 && sit.avisa };
-    }).filter((g) => g.disponivel > 0 || g.ativo).sort((a, b) => a.dias - b.dias || b.postados - a.postados || a.nome.localeCompare(b.nome));
+      const planejado = g.vinculado && (g.planejadosAgenda > 0 || agendados > 0);
+      const situacao = planejado ? "planejado" : disponivel > 0 ? "estoque" : "historico";   // historico = sem estoque e sem plano: nunca alerta
+      return { ...g, agendados, disponivel, dias, ate, porDia, texto, planejado, situacao, alerta: planejado && dias < 3 && sit.avisa };
+    }).filter((g) => g.disponivel > 0 || g.ativo).sort((a, b) => (a.planejado === b.planejado ? 0 : a.planejado ? -1 : 1) || a.dias - b.dias || b.postados - a.postados || a.nome.localeCompare(b.nome));
   }
   // Comissão (% sobre as vendas) dos últimos 5 dias de pedidos contra os 30 dias antes disso, por produto
   function mudancasComissao() {
@@ -1895,13 +1902,16 @@
     if (sit.falhou) alertas.push(`<div class="aviso"><span><b>A última sincronização falhou</b> (${quandoBR(sit.s.ultima_tentativa)}: ${esc(sit.s.ultimo_erro)}). Os números abaixo são da última que deu certo.</span></div>`);
     if (sit.erroLeitura) alertas.push(`<div class="aviso"><span>Não deu para ler o estoque agora. Mostrando o último lido.</span></div>`);
     const ops = opcoesProduto(), selProd = (i) => `<select id="vinc-${i}" class="vinc-sel"><option value="">Vincular a...</option>${ops.map(([k, n]) => `<option value="${esc(k)}">${esc(n.slice(0, 60))}</option>`).join("")}<option value="novo">Produto sem venda (usar este nome)</option></select>`;
-    const linhas = est.slice(0, 40).map((g, i) => `<tr><td><div class="td-nome" title="${esc([...g.nomes].join(" · "))}">${esc(g.nome)}</div>${g.vinculado ? "" : `<div class="vinc"><span class="selo">sem vínculo</span> ${selProd(i)} <button class="link" type="button" data-acao="vincular" data-i="${i}" data-nome="${esc(g.nome)}">Salvar</button></div>`}</td>
-      <td class="num">${g.prontos}</td><td class="num">${g.agendados}</td><td class="num"><b>${g.disponivel}</b></td>
+    const SIT = { planejado: '<span class="selo">planejado</span>', estoque: '<span class="sub">sem plano</span>' };
+    const hist = est.filter((g) => g.situacao === "historico"), tab = est.filter((g) => g.situacao !== "historico");
+    const linhas = tab.slice(0, 40).map((g, i) => `<tr><td><div class="td-nome" title="${esc([...g.nomes].join(" · "))}">${esc(g.nome)}</div>${g.vinculado ? "" : `<div class="vinc"><span class="selo">sem vínculo</span> ${selProd(i)} <button class="link" type="button" data-acao="vincular" data-i="${i}" data-nome="${esc(g.nome)}">Salvar</button></div>`}</td>
+      <td>${SIT[g.situacao] || ""}</td><td class="num">${g.prontos}</td><td class="num">${g.agendados}</td><td class="num"><b>${g.disponivel}</b></td>
       <td>${g.vinculado ? `<span class="selo ${g.alerta ? "desce" : ""}">${g.texto}</span>` : `<span class="sub">${g.texto}</span>`}</td><td class="num">${g.postados}</td></tr>`).join("");
     return `<div class="card">${topo(`atualizado ${quandoBR(sit.s.ultima_ok)}${sit.velho ? ' · <span class="selo desce">desatualizado</span>' : ""}`)}${alertas.join("")}
-      ${est.length ? `<div class="tabela-caixa"><table><thead><tr><th>Produto</th><th class="num">Prontos</th><th class="num">Agendados</th><th class="num">Estoque</th><th>Cobre</th><th class="num">Postados 14 dias</th></tr></thead><tbody>${linhas}</tbody></table></div>`
+      ${tab.length ? `<div class="tabela-caixa"><table><thead><tr><th>Produto</th><th>Situação</th><th class="num">Prontos</th><th class="num">Agendados</th><th class="num">Estoque</th><th>Cobre</th><th class="num">Postados 14 dias</th></tr></thead><tbody>${linhas}</tbody></table></div>`
         : '<p class="vazio">Nenhum vídeo pronto ou agendado nas pastas do Mac.</p>'}
-      <p class="frase">Prontos = arquivos na pasta agendar. Agendados = arquivos em agendados com data de hoje em diante. Estoque = prontos + agendados. "Cobre" conta ${plural(porDiaProduto(), "vídeo", "vídeos")} do produto por dia (Meu perfil). Postados é só histórico do que passou pelo agendador e não entra na conta. Nome "sem vínculo" não é somado a nenhum produto até você vincular.</p></div>`;
+      ${hist.length ? `<p class="frase"><b>Sem estoque e sem publicação planejada</b> (aparecem só pelo histórico de 14 dias ou por um plano que já passou; não geram alerta): ${hist.map((g) => esc(g.nome)).join(", ")}.</p>` : ""}
+      <p class="frase">Prontos = arquivos na pasta agendar. Agendados = arquivos em agendados com data de hoje em diante. Estoque = prontos + agendados. "Cobre" conta ${plural(porDiaProduto(), "vídeo", "vídeos")} do produto por dia (Meu perfil). Postados é só histórico do que passou pelo agendador e não entra na conta. Alerta só para produto <b>planejado</b> (na agenda de hoje em diante ou com arquivo em agendados) que cobre menos de 3 dias. Nome "sem vínculo" não é somado a nenhum produto até você vincular.</p></div>`;
   }
   async function telaVideos(el) {
     S.videosDia = await API.videos(S.diaVideos, S.diaVideos); await carregarRecentes();

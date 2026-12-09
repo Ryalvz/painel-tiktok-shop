@@ -41,10 +41,31 @@ t("agendado de hoje que já foi ao ar sai do estoque, mas cobre hoje", () => {
   S.est.apelidos.push(ap("vedo 80w cob portatil", "V", "Vedo 80W"));
   const [g] = estoqueVideos(); assert.strictEqual(g.agendados, 1); assert.strictEqual(g.disponivel, 3); assert.strictEqual(g.dias, 4);
 });
-t("produto ativo sem estoque: acabou e alerta", () => {
+t("só histórico de 14 dias, sem plano e sem estoque: aparece sem alerta", () => {
   S.est = { sync: syncOk(), apelidos: [ap("caneta bettdow", "C", "Caneta Bettdow")], arquivos: [] };
   S.vidsRec = [{ data: "2026-12-05", hora: "08:00:00", produto: "Caneta Bettdow", status: "postado" }];
-  const [g] = estoqueVideos(); assert.strictEqual(g.disponivel, 0); assert.strictEqual(g.dias, 0); assert.strictEqual(g.texto, "acabou: nada para hoje"); assert.strictEqual(g.alerta, true); assert.strictEqual(g.postados, 1);
+  const [g] = estoqueVideos(); assert.strictEqual(g.disponivel, 0); assert.strictEqual(g.dias, 0); assert.strictEqual(g.texto, "acabou: nada para hoje"); assert.strictEqual(g.situacao, "historico"); assert.strictEqual(g.alerta, false); assert.strictEqual(g.postados, 1);
+});
+t("plano que já passou (rascunho de ontem) não conta como planejado", () => {
+  S.vidsRec = [{ data: "2026-12-07", hora: "15:00:00", produto: "Caneta Bettdow", status: "rascunho" }];
+  const [g] = estoqueVideos(); assert.strictEqual(g.planejado, false); assert.strictEqual(g.alerta, false);
+});
+t("publicação planejada hoje sem vídeo: alerta", () => {
+  S.vidsRec = [{ data: "2026-12-08", hora: "21:00:00", produto: "Caneta Bettdow", status: "rascunho" }];
+  const [g] = estoqueVideos(); assert.strictEqual(g.situacao, "planejado"); assert.strictEqual(g.alerta, true);
+});
+t("rascunho de hoje com horário que já passou não é planejado", () => {
+  S.est.arquivos = []; S.vidsRec = [{ data: "2026-12-08", hora: "14:30:00", produto: "Caneta Bettdow", status: "rascunho" }];
+  const [g] = estoqueVideos(); assert.strictEqual(g.planejado, false); assert.strictEqual(g.alerta, false);
+});
+t("planejado amanhã com estoque para 5 dias: sem alerta", () => {
+  S.est.arquivos = [1, 2, 3, 4, 5].map((i) => arq(`Caneta Bettdow ${i}.mp4`, "agendar"));
+  S.vidsRec = [{ data: "2026-12-09", hora: "09:00:00", produto: "Caneta Bettdow", status: "rascunho" }];
+  const [g] = estoqueVideos(); assert.strictEqual(g.planejado, true); assert.strictEqual(g.dias, 5); assert.strictEqual(g.alerta, false);
+});
+t("com estoque baixo mas sem plano: sem alerta", () => {
+  S.est.arquivos = [arq("Caneta Bettdow 1.mp4", "agendar")]; S.vidsRec = [];
+  const [g] = estoqueVideos(); assert.strictEqual(g.situacao, "estoque"); assert.strictEqual(g.dias, 1); assert.strictEqual(g.alerta, false);
 });
 t("postado pelo celular (fora do painel) não muda a previsão", () => {
   S.est = { sync: syncOk(), apelidos: [ap("fone x55 plus tws", "F", "Fone X55")], arquivos: [1, 2, 3, 4].map((i) => arq(`Fone X55 Plus TWS teste ${i}.mp4`, "agendar")) };
@@ -63,7 +84,7 @@ t("nome igual ao do extrato vincula sozinho pelo produto_id", () => {
   const [g] = estoqueVideos(); assert.strictEqual(g.chave, "123"); assert.strictEqual(g.vinculado, true); S.brutos = [];
 });
 t("estoque desatualizado: 3 h avisa, 24 h sem alerta", () => {
-  S.est = { sync: syncOk(5), apelidos: [ap("caneta bettdow", "C", "Caneta")], arquivos: [] }; S.vidsRec = [{ data: "2026-12-07", hora: "08:00:00", produto: "Caneta Bettdow", status: "postado" }];
+  S.est = { sync: syncOk(5), apelidos: [ap("caneta bettdow", "C", "Caneta")], arquivos: [] }; S.vidsRec = [{ data: "2026-12-08", hora: "21:00:00", produto: "Caneta Bettdow", status: "rascunho" }];
   let x = situacaoEstoque(); assert.ok(x.velho && x.avisa); assert.strictEqual(estoqueVideos()[0].alerta, true);
   S.est.sync = syncOk(30); x = situacaoEstoque(); assert.ok(x.velho && !x.avisa); assert.strictEqual(estoqueVideos()[0].alerta, false);
 });
