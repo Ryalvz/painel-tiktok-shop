@@ -873,6 +873,10 @@ tr.linha-clica { cursor: pointer; } tr.linha-clica:hover td { background: var(--
 .av-abas button { border: 0; background: none; padding: 7px 14px; border-radius: 9px; cursor: pointer; color: var(--texto); font: inherit; font-size: 13px; }
 .av-abas button[aria-selected="true"] { background: var(--card); font-weight: 700; box-shadow: var(--sombra); }
 .tela-avisos .cx-chips { margin-bottom: 6px; }
+/* a tela Avisos fica dentro de um bloco próprio: o mesmo respiro das outras telas entre o título e o cartão */
+.tela-avisos { display: flex; flex-direction: column; gap: 18px; }
+/* o botão "Marcar todas como lidas" fica longe do sino do canto */
+@media (min-width: 901px) { .conteudo .tela-avisos .cabeca { padding-right: 88px; } }
 .av-dia { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 16px 0 2px; }
 .faixa-avisos { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; padding-block: 12px; }
 .faixa-avisos .fa-tit { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; }
