@@ -1,0 +1,78 @@
+// Testes da lógica de estoque por arquivo (node testes/estoque.test.js). Usa o código do app.js sem mudar nada.
+const fs = require("fs"), assert = require("assert");
+const pad = (n) => String(n).padStart(2, "0");
+let HOJE = "2026-12-08", AGORA = "20:00";
+const hojeISO = () => HOJE;
+const somaDias = (iso, n) => { const d = new Date(iso + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const dataBR = (iso) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}` : "");
+const num = (n) => String(n), plural = (n, um, v) => `${n} ${n === 1 ? um : v}`;
+const RealDate = Date;
+global.Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(`${HOJE}T${AGORA}:00`); } static now() { return new RealDate(`${HOJE}T${AGORA}:00`).getTime(); } };
+var S = { produtos: {}, brutos: [], perfil: { max_produto: 1 } };
+const APP = fs.readFileSync(__dirname + "/../app.js", "utf8"), corte = (a, b) => { const i = APP.indexOf(a); return APP.slice(i, APP.indexOf(b, i)); };
+const CODIGO = [corte("  const normNome = (x) =>", "\n"), corte("  const stEf = (v) => {", "\n  };") + "\n  };", corte("  const ESTOQUE_VELHO_H", "  // Comissão (% sobre as vendas)")].join("\n");
+const L = eval(CODIGO + "\n;({ porDiaProduto, situacaoEstoque, estoqueVideos })");
+const porDiaProduto = L.porDiaProduto;
+const arq = (nome, pasta, dia) => ({ arquivo_id: nome.toLowerCase(), arquivo: nome, pasta, data_agendada: dia || null, produto_arquivo: nome.replace(/\.mp4$/, "").replace(/\s+\d+$/, "").replace(/\s+teste$/i, "") });
+const syncOk = (h = 0.5) => ({ ultima_ok: new RealDate(Date.now() - h * 36e5).toISOString(), ultima_tentativa: new RealDate(Date.now() - h * 36e5).toISOString(), ultimo_erro: null });
+const ap = (apelido, chave, nome) => ({ apelido, produto_chave: chave, nome });
+let n = 0; const t = (nome, f) => { f(); n++; console.log("ok -", nome); };
+
+t("sem tabela / sem sync / erro: nada de zero nem alerta", () => {
+  S.estSemTabela = true; S.est = null; assert.deepStrictEqual(estoqueVideos(), []); assert.strictEqual(situacaoEstoque().motivo, "sem-tabela");
+  S.estSemTabela = false; S.est = { arquivos: [arq("A 1.mp4", "agendar")], sync: null, apelidos: [] }; assert.deepStrictEqual(estoqueVideos(), []); assert.strictEqual(situacaoEstoque().motivo, "nunca");
+  S.est = null; S.estErro = "rede"; assert.strictEqual(situacaoEstoque().motivo, "erro"); S.estErro = null;
+});
+t("prontos, agendados, estoque e dias com 1 por dia", () => {
+  S.vidsRec = []; S.est = { sync: syncOk(), apelidos: [ap("vedo 80w", "V", "Vedo 80W")], arquivos: [arq("Vedo 80W teste 18.mp4", "agendar"), arq("Vedo 80W teste 19.mp4", "agendar"), arq("Vedo 80W teste 16.mp4", "agendados", "2026-12-08"), arq("Vedo 80W teste 20.mp4", "agendados", "2026-12-10")] };
+  const [g] = estoqueVideos();
+  assert.strictEqual(g.nome, "Vedo 80W"); assert.strictEqual(g.prontos, 2); assert.strictEqual(g.agendados, 2); assert.strictEqual(g.disponivel, 4);
+  // hoje: agendado; amanhã: pronto; dia 10: agendado; dia 11: pronto; dia 12: nada -> 4 dias
+  assert.strictEqual(g.dias, 4); assert.strictEqual(g.ate, "2026-12-11"); assert.strictEqual(g.alerta, false);
+});
+t("2 por dia: mesmo estoque cobre menos", () => {
+  S.perfil.max_produto = 2; const [g] = estoqueVideos();
+  // hoje 1 agendado + 1 pronto; amanhã 1 pronto falta 1 -> para em 1 dia
+  assert.strictEqual(g.dias, 1); assert.strictEqual(g.texto, "só cobre hoje"); S.perfil.max_produto = 1;
+});
+t("max_produto 0 (sem limite) conta 1 por dia", () => { S.perfil.max_produto = 0; assert.strictEqual(porDiaProduto(), 1); S.perfil.max_produto = 1; });
+t("agendado de hoje que já foi ao ar sai do estoque, mas cobre hoje", () => {
+  S.vidsRec = [{ data: "2026-12-08", hora: "08:00:00", produto: "Vedo 80W (COB Portátil)", status: "agendado" }];
+  S.est.apelidos.push(ap("vedo 80w cob portatil", "V", "Vedo 80W"));
+  const [g] = estoqueVideos(); assert.strictEqual(g.agendados, 1); assert.strictEqual(g.disponivel, 3); assert.strictEqual(g.dias, 4);
+});
+t("produto ativo sem estoque: acabou e alerta", () => {
+  S.est = { sync: syncOk(), apelidos: [ap("caneta bettdow", "C", "Caneta Bettdow")], arquivos: [] };
+  S.vidsRec = [{ data: "2026-12-05", hora: "08:00:00", produto: "Caneta Bettdow", status: "postado" }];
+  const [g] = estoqueVideos(); assert.strictEqual(g.disponivel, 0); assert.strictEqual(g.dias, 0); assert.strictEqual(g.texto, "acabou: nada para hoje"); assert.strictEqual(g.alerta, true); assert.strictEqual(g.postados, 1);
+});
+t("postado pelo celular (fora do painel) não muda a previsão", () => {
+  S.est = { sync: syncOk(), apelidos: [ap("fone x55 plus tws", "F", "Fone X55")], arquivos: [1, 2, 3, 4].map((i) => arq(`Fone X55 Plus TWS teste ${i}.mp4`, "agendar")) };
+  S.vidsRec = []; const [g] = estoqueVideos(); assert.strictEqual(g.dias, 4); assert.strictEqual(g.postados, 0); assert.strictEqual(g.alerta, false);
+});
+t("nome desconhecido não é agrupado nem alerta", () => {
+  S.est = { sync: syncOk(), apelidos: [ap("vedo 80w", "V", "Vedo 80W")], arquivos: [arq("Vedo 80W 1.mp4", "agendar"), arq("Vedo 120W 1.mp4", "agendar"), arq("Garrafa Termica teste 1.mp4", "agendar")] };
+  S.vidsRec = [{ data: "2026-12-07", hora: "08:00:00", produto: "Vedo Iluminadores Luz De Vídeo 120w", status: "postado" }];
+  const l = estoqueVideos(), v = l.find((g) => g.chave === "V");
+  assert.strictEqual(v.prontos, 1); assert.strictEqual(v.postados, 0, "120W não pode cair no 80W");
+  assert.strictEqual(l.filter((g) => !g.vinculado).length, 2); assert.ok(l.filter((g) => !g.vinculado).every((g) => !g.alerta));
+});
+t("nome igual ao do extrato vincula sozinho pelo produto_id", () => {
+  S.brutos = [{ produto_id: "123", produto: "Camiseta Básica Tech Daily Insider" }];
+  S.est = { sync: syncOk(), apelidos: [], arquivos: [arq("Camiseta Básica Tech Daily Insider 1.mp4", "agendar")] }; S.vidsRec = [];
+  const [g] = estoqueVideos(); assert.strictEqual(g.chave, "123"); assert.strictEqual(g.vinculado, true); S.brutos = [];
+});
+t("estoque desatualizado: 3 h avisa, 24 h sem alerta", () => {
+  S.est = { sync: syncOk(5), apelidos: [ap("caneta bettdow", "C", "Caneta")], arquivos: [] }; S.vidsRec = [{ data: "2026-12-07", hora: "08:00:00", produto: "Caneta Bettdow", status: "postado" }];
+  let x = situacaoEstoque(); assert.ok(x.velho && x.avisa); assert.strictEqual(estoqueVideos()[0].alerta, true);
+  S.est.sync = syncOk(30); x = situacaoEstoque(); assert.ok(x.velho && !x.avisa); assert.strictEqual(estoqueVideos()[0].alerta, false);
+});
+t("falha depois da última boa: mostra a última boa e marca falhou", () => {
+  S.est.sync = { ...syncOk(1), ultima_tentativa: new RealDate().toISOString(), ultimo_erro: "pasta não encontrada" };
+  const x = situacaoEstoque(); assert.ok(x.ok && x.falhou);
+});
+t("buraco na agenda: para no primeiro dia sem vídeo", () => {
+  S.est = { sync: syncOk(), apelidos: [ap("a", "A", "A")], arquivos: [arq("A 1.mp4", "agendados", "2026-12-08"), arq("A 2.mp4", "agendados", "2026-12-11")] }; S.vidsRec = [];
+  const [g] = estoqueVideos(); assert.strictEqual(g.dias, 1); assert.strictEqual(g.agendados, 2);
+});
+console.log(`\n${n} testes passaram`);
