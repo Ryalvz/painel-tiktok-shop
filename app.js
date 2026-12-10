@@ -337,6 +337,18 @@
       },
       async importacoes() { return ok(await sb.from("importacoes").select("*").order("importado_em", { ascending: false }).limit(20)); },
       async novaImportacao(r) { ok(await sb.from("importacoes").insert({ ...r, user_id: uid })); },
+      // Pedidos que vieram de um arquivo: todos levam o mesmo atualizado_em (o último gravado antes do registro da importação).
+      // Se um extrato mais novo já atualizou esses pedidos, eles são dele e ficam de fora (null).
+      async marcaImportacao(imp, antes) {
+        const r = ok(await sb.from("pedidos").select("atualizado_em").eq("conta", imp.conta || "").lte("atualizado_em", imp.importado_em).order("atualizado_em", { ascending: false }).limit(1));
+        const m = r[0] && r[0].atualizado_em; if (!m) return null;
+        const t = Date.parse(m), fim = Date.parse(imp.importado_em);
+        if (fim - t > 30 * 6e4 || (antes && t <= Date.parse(antes))) return null;
+        const c = await sb.from("pedidos").select("pedido_id", { count: "exact", head: true }).eq("conta", imp.conta || "").eq("atualizado_em", m);
+        if (c.error) throw c.error; return c.count ? { marca: m, n: c.count } : null;
+      },
+      async moverImportacao(imp, marca, nova) { if (marca) ok(await sb.from("pedidos").update({ conta: nova }).eq("conta", imp.conta || "").eq("atualizado_em", marca)); ok(await sb.from("importacoes").update({ conta: nova }).eq("id", imp.id)); },
+      async apagarImportacao(imp, marca) { if (marca) ok(await sb.from("pedidos").delete().eq("conta", imp.conta || "").eq("atualizado_em", marca)); ok(await sb.from("importacoes").delete().eq("id", imp.id)); },
       async produtos() { return ok(await sb.from("produtos").select("*")); },
       async salvarProduto(r) { ok(await sb.from("produtos").upsert({ ...r, user_id: uid }, { onConflict: "user_id,produto_id" })); },
       async videos(ini, fim) { return ok(await sb.from("videos").select("*").gte("data", ini).lte("data", fim).order("data").order("hora", { nullsFirst: false })); },
@@ -472,6 +484,12 @@
       async gravarPedidos(lista) { const m = new Map(B.pedidos.map((p, i) => [p.pedido_id + "|" + p.sku_id, i])); lista.forEach((p) => { const k = p.pedido_id + "|" + p.sku_id; if (m.has(k)) B.pedidos[m.get(k)] = { ...p }; else B.pedidos.push({ ...p }); }); B.pedidos.sort((a, b) => a.data.localeCompare(b.data)); },
       async importacoes() { return clone(B.importacoes).reverse(); },
       async novaImportacao(x) { B.importacoes.push({ ...x, id: B.id++, importado_em: new Date().toISOString() }); },
+      async marcaImportacao(imp, antes) {
+        const fim = Date.parse(imp.importado_em), l = B.pedidos.filter((p) => (p.conta || "") === (imp.conta || "") && p.atualizado_em && Date.parse(p.atualizado_em) <= fim).map((p) => p.atualizado_em).sort(), m = l[l.length - 1];
+        if (!m || fim - Date.parse(m) > 30 * 6e4 || (antes && Date.parse(m) <= Date.parse(antes))) return null; return { marca: m, n: l.filter((x) => x === m).length };
+      },
+      async moverImportacao(imp, marca, nova) { B.pedidos.forEach((p) => { if (marca && (p.conta || "") === (imp.conta || "") && p.atualizado_em === marca) p.conta = nova; }); const x = B.importacoes.find((i) => i.id === imp.id); if (x) x.conta = nova; },
+      async apagarImportacao(imp, marca) { if (marca) B.pedidos = B.pedidos.filter((p) => !((p.conta || "") === (imp.conta || "") && p.atualizado_em === marca)); B.importacoes = B.importacoes.filter((i) => i.id !== imp.id); },
       async produtos() { return clone(B.produtos); },
       async salvarProduto(x) { const i = B.produtos.findIndex((p) => p.produto_id === x.produto_id); if (i > -1) B.produtos[i] = { ...B.produtos[i], ...x }; else B.produtos.push({ ...x }); },
       async videos(ini, fim) { return clone(B.videos.filter((v) => v.data >= ini && v.data <= fim)).sort((a, b) => (a.data + (a.hora || "99")).localeCompare(b.data + (b.hora || "99"))); },
@@ -2036,11 +2054,11 @@
           <li>Aqui no painel, toque em <b>Escolher arquivo</b> e pegue o relatório. Faça isso toda manhã: o Hoje e as sugestões ficam em dia.</li></ol>
           <p class="frase">Dica: instale o painel como app (em Meu perfil). Aí, de manhã, ele já te lembra de subir o extrato.</p></div>
       </div>
-      ${temContas() ? `<div class="card escolhe-conta"><label class="lbl" for="contaImp">Este extrato é de qual perfil?</label><select class="inp" id="contaImp">${[["", nomeConta("")], ...contas().map((c) => [c.id, c.nome || c.id])].map(([v, n]) => `<option value="${esc(v)}"${(contaAtiva() || "") === v ? " selected" : ""}>${esc(n)}</option>`).join("")}</select><p class="frase">Escolha antes de subir. Cada perfil baixa o próprio extrato na Central de afiliados dele.</p></div>` : ""}
+      ${temContas() ? `<div class="card escolhe-conta"><label class="lbl" for="contaImp">Este extrato é de qual perfil?</label><select class="inp" id="contaImp"><option value="?" selected>Descobrir sozinho pelos vídeos</option>${opcoesConta()}</select><p class="frase">O painel reconhece o perfil pelos vídeos que venderam. No primeiro extrato de um perfil, escolha ele aqui. Subiu no perfil errado? Troque o perfil do arquivo na tabela abaixo.</p></div>` : ""}
       <p class="aviso neutro" id="progresso" hidden></p>
       <div class="card"><div class="card-topo"><h2>Arquivos importados</h2></div>
-        <div class="tabela-caixa"><table><thead><tr><th>Quando</th>${temContas() ? "<th>Perfil</th>" : ""}<th>Arquivo</th><th>Período</th><th class="num">Linhas</th><th class="num">Novas</th><th class="num">Atualizadas</th></tr></thead><tbody>
-        ${S.importacoes.map((i) => `<tr><td>${dataBR(String(i.importado_em).slice(0, 10))}</td>${temContas() ? `<td>${esc(nomeConta(i.conta || ""))}</td>` : ""}<td><div class="td-nome" style="max-width:260px">${esc(i.arquivo)}</div></td><td>${dataBR(String(i.periodo_ini || "").slice(0, 10))} a ${dataBR(String(i.periodo_fim || "").slice(0, 10))}</td><td class="num">${num(i.linhas)}</td><td class="num">${num(i.novas)}</td><td class="num">${num(i.atualizadas)}</td></tr>`).join("") || '<tr><td colspan="6"><p class="vazio">Nenhum arquivo ainda.</p></td></tr>'}
+        <div class="tabela-caixa"><table><thead><tr><th>Quando</th>${temContas() ? "<th>Perfil</th>" : ""}<th>Arquivo</th><th>Período</th><th class="num">Linhas</th><th class="num">Novas</th><th class="num">Atualizadas</th><th></th></tr></thead><tbody>
+        ${S.importacoes.map((i) => `<tr><td>${dataBR(String(i.importado_em).slice(0, 10))}</td>${temContas() ? `<td><select class="inp pequeno" data-acao="imp-conta" data-id="${esc(i.id)}" aria-label="Perfil deste arquivo" style="width:auto">${opcoesConta(i.conta || "")}</select></td>` : ""}<td><div class="td-nome" style="max-width:260px">${esc(i.arquivo)}</div></td><td>${dataBR(String(i.periodo_ini || "").slice(0, 10))} a ${dataBR(String(i.periodo_fim || "").slice(0, 10))}</td><td class="num">${num(i.linhas)}</td><td class="num">${num(i.novas)}</td><td class="num">${num(i.atualizadas)}</td><td><button class="link" type="button" data-acao="imp-apagar" data-id="${esc(i.id)}">apagar</button></td></tr>`).join("") || '<tr><td colspan="8"><p class="vazio">Nenhum arquivo ainda.</p></td></tr>'}
         </tbody></table></div></div>`;
     const solta = $("#solta"), inp = $("#arquivo");
     inp.addEventListener("change", () => inp.files[0] && importar(inp.files[0]));
@@ -2073,7 +2091,6 @@
       if (faltam.length) throw new Error(`Faltam as colunas ${faltam.map((k) => `"${COLUNAS[k]}"`).join(" e ")} no arquivo.`);
       const cel = (l, k) => (idx[k] >= 0 ? l[idx[k]] : ""), txt = (l, k, max) => { const v = String(cel(l, k) ?? "").trim(); return v ? v.slice(0, max) : null; };
       const agora = new Date().toISOString(), porChave = new Map(); let semData = 0;
-      const contaImp = temContas() ? ($("#contaImp") ? $("#contaImp").value : contaAtiva()) : "";
       linhas.slice(h + 1).forEach((l) => {
         const pedido = txt(l, "pedido_id", 40); if (!pedido) return;
         const data = lerData(cel(l, "data")); if (!data) { semData++; return; }
@@ -2083,25 +2100,63 @@
           itens: Math.round(lerNum(cel(l, "itens"))), reembolsados: Math.round(lerNum(cel(l, "reembolsados"))), status: st === "AwaitingPayment" ? "Aguardando pagamento" : st,
           tipo_conteudo: txt(l, "tipo_conteudo", 40), conteudo_id: txt(l, "conteudo_id", 40), gmv: lerNum(cel(l, "gmv")),
           comissao_est: Math.round((lerNum(cel(l, "padrao")) + lerNum(cel(l, "anuncios")) + lerNum(cel(l, "bonus"))) * 100) / 100,
-          comissao_real: recebido || null, data, liquidado_em: lerData(cel(l, "liquidado")), atualizado_em: agora,
-          ...(contaImp ? { conta: contaImp } : {})
+          comissao_real: recebido || null, data, liquidado_em: lerData(cel(l, "liquidado")), atualizado_em: agora
         });
       });
       const lista = [...porChave.values()];
       if (!lista.length) throw new Error("Não achei nenhum pedido nesse arquivo.");
+      // Perfil: pelos vídeos do extrato que já venderam em algum perfil. Sempre gravado (inclusive o principal),
+      // assim subir de novo no perfil certo tira os pedidos do perfil errado.
+      let contaImp = "", achou = false;
+      if (temContas()) {
+        const pedida = $("#contaImp") ? $("#contaImp").value : "?", palpite = adivinharConta(lista);
+        if (pedida === "?") {
+          if (!palpite) { const e = new Error("Não deu para saber de qual perfil é esse extrato: os vídeos dele ainda não venderam em nenhum perfil do painel. Escolha o perfil no seletor e suba de novo."); e.semFalha = true; throw e; }
+          contaImp = palpite.conta; achou = true;
+        } else {
+          contaImp = pedida;
+          if (palpite && palpite.conta !== pedida && confirm(`Esse extrato parece ser de ${nomeConta(palpite.conta)}, não de ${nomeConta(pedida)}: ${plural(palpite.n, "vídeo dele já vendeu", "vídeos dele já venderam")} em ${nomeConta(palpite.conta)}.\n\nOK sobe em ${nomeConta(palpite.conta)}. Cancelar sobe em ${nomeConta(pedida)}.`)) { contaImp = palpite.conta; achou = true; }
+        }
+        lista.forEach((p) => { p.conta = contaImp; });
+      }
       diz("Conferindo o que já existe...");
       const ja = await API.statusExistentes([...new Set(lista.map((p) => p.pedido_id))]);
       await API.gravarPedidos(lista, (n) => diz(`Gravando pedidos... ${num(n)} de ${num(lista.length)}`));
       const novas = lista.filter((p) => !ja.has(p.pedido_id + "|" + p.sku_id)).length, datas = lista.map((p) => p.data).sort();
-      await API.novaImportacao({ arquivo: String(arq.name || "").slice(0, 200), periodo_ini: datas[0], periodo_fim: datas[datas.length - 1], linhas: lista.length, novas, atualizadas: lista.length - novas, ...(contaImp ? { conta: contaImp } : {}) });
+      await API.novaImportacao({ arquivo: String(arq.name || "").slice(0, 200), periodo_ini: datas[0], periodo_fim: datas[datas.length - 1], linhas: lista.length, novas, atualizadas: lista.length - novas, ...(temContas() ? { conta: contaImp } : {}) });
       diz("Atualizando o painel...");
       [S.brutos, S.importacoes] = await Promise.all([API.pedidos(), API.importacoes()]);
       reprocessar(); S.mes = (S.ultimo || hojeISO()).slice(0, 7);
       const voltaram = await conferirEsgotados(true);
-      toast(`${temContas() ? nomeConta(contaImp) + ": " : "Pronto: "}${plural(novas, "pedido novo", "pedidos novos")} e ${plural(lista.length - novas, "atualizado", "atualizados")}.${semData ? ` ${semData} linhas sem data ficaram de fora.` : ""}${voltaram ? " " + voltaram : ""}`);
+      toast(`${temContas() ? (achou ? "Era de " : "") + nomeConta(contaImp) + ": " : "Pronto: "}${plural(novas, "pedido novo", "pedidos novos")} e ${plural(lista.length - novas, "atualizado", "atualizados")}.${semData ? ` ${semData} linhas sem data ficaram de fora.` : ""}${voltaram ? " " + voltaram : ""}`);
       const nCom = comissaoNova().length; if (nCom) setTimeout(() => toast(`A comissão mudou em ${plural(nCom, "produto", "produtos")}. Veja no sino de avisos.`), 3500);
       irPara("hoje");
-    } catch (e) { console.error(e); diz(traduz(e)); toast(traduz(e), true); registrarFalha("importacao", e); }
+    } catch (e) { console.error(e); diz(traduz(e)); toast(traduz(e), true); if (!e.semFalha) registrarFalha("importacao", e); }
+  }
+  const opcoesConta = (sel) => [["", nomeConta("")], ...contas().map((c) => [c.id, c.nome || c.id])].map(([v, n]) => `<option value="${esc(v)}"${sel === v ? " selected" : ""}>${esc(n)}</option>`).join("");
+  // De qual perfil é o extrato: vídeos (ID do conteúdo) dele que já venderam em pedidos de outros arquivos.
+  // Os pedidos do próprio arquivo não votam, para um extrato subido no perfil errado não confirmar o erro.
+  function adivinharConta(lista) {
+    const chaves = new Set(lista.map((p) => p.pedido_id + "|" + p.sku_id)), vids = new Set(lista.map((p) => p.conteudo_id).filter(Boolean));
+    if (!vids.size) return null;
+    const validas = new Set(["", ...contas().map((c) => c.id)]), votos = new Map();
+    (S.brutos || []).forEach((p) => {
+      if (!p.conteudo_id || !vids.has(p.conteudo_id) || chaves.has(p.pedido_id + "|" + p.sku_id)) return;
+      const c = p.conta || ""; if (!validas.has(c)) return;
+      if (!votos.has(c)) votos.set(c, new Set()); votos.get(c).add(p.conteudo_id);
+    });
+    const r = [...votos].map(([c, s]) => ({ conta: c, n: s.size })).sort((a, b) => b.n - a.n);
+    if (!r.length || (r[1] && r[0].n < r[1].n * 3)) return null;   // empate ou quase: não chuta
+    return r[0];
+  }
+  async function acharImportacao(id) {
+    const k = S.importacoes.findIndex((i) => String(i.id) === String(id)); if (k < 0) return null;
+    const imp = S.importacoes[k], antes = S.importacoes[k + 1] ? S.importacoes[k + 1].importado_em : null;
+    return { imp, m: await API.marcaImportacao(imp, antes) };
+  }
+  async function depoisDeCorrigir(msg) {
+    [S.brutos, S.importacoes] = await Promise.all([API.pedidos(), API.importacoes()]);
+    reprocessar(); toast(msg); irPara("importar", true);
   }
 
   /* ---------- PERFIL ---------- */
@@ -2817,6 +2872,16 @@ e logo depois as cenas, começando de novo na CENA 1. Cada roteiro tem as suas c
       else if (a === "lembrete-ligar") { t.disabled = true; try { await ativarLembrete(+$("#lembreteHora").value || 8); toast("Lembrete ligado. Mandei uma notificação de teste agora."); } catch (er) { toast(er.message || traduz(er), true); } irPara(S.tela, true); }
       else if (a === "lembrete-testar") { try { const reg = await navigator.serviceWorker.ready, sub = await reg.pushManager.getSubscription(); if (!sub) throw new Error("O lembrete não está ligado neste celular."); await chamarLembrete("testar", { endpoint: sub.endpoint }); toast("Mandei. Deve chegar em alguns segundos."); } catch (er) { toast(er.message || traduz(er), true); } }
       else if (a === "lembrete-desligar") { await desligarLembrete(); toast("Lembrete desligado neste celular."); irPara(S.tela, true); }
+      else if (a === "imp-apagar") {
+        try {
+          const x = await acharImportacao(t.dataset.id); if (!x) return;
+          const msg = x.m ? `Apagar este arquivo e ${plural(x.m.n, "pedido que veio", "pedidos que vieram")} dele?${temContas() ? "\n\nSe ele só foi para o perfil errado, prefira trocar o perfil na tabela: os pedidos vão para o perfil certo em vez de sumir." : ""}`
+            : "Apagar o registro deste arquivo? Os pedidos dele já foram atualizados por um extrato mais novo, então ficam no painel.";
+          if (!confirm(msg)) return;
+          await API.apagarImportacao(x.imp, x.m && x.m.marca);
+          await depoisDeCorrigir(x.m ? `Arquivo apagado com ${plural(x.m.n, "pedido", "pedidos")}.` : "Registro do arquivo apagado.");
+        } catch (er) { toast(traduz(er), true); }
+      }
       else if (a === "conta-add") { const l = lerRascContas(); l.push({ id: novoIdConta(l), nome: "", meta: null, videos: null }); S.rascContas = l; desenharContas(); const ult = $$("#cardContas [data-conta-nome]").pop(); if (ult) ult.focus(); }
       else if (a === "conta-remover") { const l = lerRascContas(); l.splice(+t.dataset.k, 1); S.rascContas = l; desenharContas(); }
       else if (a === "conta-salvar") {
@@ -2882,6 +2947,14 @@ e logo depois as cenas, começando de novo na CENA 1. Cada roteiro tem as suas c
         const pid = t.dataset.id, [categoria, subcategoria] = t.value.split("|"), mud = { categoria, subcategoria: subcategoria || "" };
         await API.salvarProduto({ produto_id: pid, ...mud });
         S.produtos[pid] = { ...(S.produtos[pid] || { produto_id: pid }), ...mud }; reprocessar(); toast("Categoria salva.");
+      } else if (t.dataset.acao === "imp-conta") {
+        const x = await acharImportacao(t.dataset.id); if (!x) return;
+        const de = x.imp.conta || "", nova = t.value; if (nova === de) return;
+        const msg = x.m ? `Mover ${plural(x.m.n, "pedido", "pedidos")} deste arquivo de ${nomeConta(de)} para ${nomeConta(nova)}?`
+          : `Os pedidos deste arquivo já foram atualizados por um extrato mais novo, então só o registro muda de perfil. Para mover os pedidos, suba o arquivo de novo escolhendo ${nomeConta(nova)}. Continuar?`;
+        if (!confirm(msg)) { t.value = de; return; }
+        await API.moverImportacao(x.imp, x.m && x.m.marca, nova);
+        await depoisDeCorrigir(x.m ? `${plural(x.m.n, "pedido foi", "pedidos foram")} para ${nomeConta(nova)}.` : `Arquivo marcado como de ${nomeConta(nova)}.`);
       } else if (t.dataset.acao === "decisao") {
         const id = Number(t.dataset.id); await API.mudarAmostra(id, { decisao: t.value });
         const am = S.amostras.find((x) => x.id === id); if (am) am.decisao = t.value; montarMenu(); toast("Decisão salva.");
