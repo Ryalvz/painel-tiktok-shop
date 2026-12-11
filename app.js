@@ -365,6 +365,7 @@
         return { arquivos: a.data || [], sync: s.data || null, apelidos: ap.data || [] };
       },
       async salvarApelido(x) { ok(await sb.from("produto_apelidos").upsert({ ...x, user_id: uid }, { onConflict: "user_id,apelido" })); },
+      async desfazerApelido(apelido) { ok(await sb.from("produto_apelidos").delete().eq("user_id", uid).eq("apelido", apelido)); },
       async amostras() { return ok(await sb.from("amostras").select("*").order("criado_em", { ascending: false })); },
       async novaAmostra(a) { return ok(await sb.from("amostras").insert({ ...a, user_id: uid }).select("*").single()); },
       async mudarAmostra(id, p) { ok(await sb.from("amostras").update(p).eq("id", id)); },
@@ -498,6 +499,7 @@
       async apagarVideo(id) { B.videos = B.videos.filter((v) => v.id !== id); },
       async estoque() { if (/semestoque/.test(location.search)) return null; return clone(B.est || { arquivos: [], sync: null, apelidos: [] }); },
       async salvarApelido(x) { B.est = B.est || { arquivos: [], sync: null, apelidos: [] }; const i = B.est.apelidos.findIndex((a) => a.apelido === x.apelido); if (i > -1) B.est.apelidos[i] = { ...x }; else B.est.apelidos.push({ ...x }); },
+      async desfazerApelido(apelido) { if (B.est) B.est.apelidos = B.est.apelidos.filter((a) => a.apelido !== apelido); },
       async amostras() { return clone(B.amostras); },
       async novaAmostra(a) { const x = { ...a, id: B.id++ }; B.amostras.unshift(x); return clone(x); },
       async mudarAmostra(id, p) { Object.assign(B.amostras.find((a) => a.id === id) || {}, p); },
@@ -1954,14 +1956,16 @@
     const ops = opcoesProduto(), selProd = (i) => `<select id="vinc-${i}" class="vinc-sel"><option value="">Vincular a...</option>${ops.map(([k, n]) => `<option value="${esc(k)}">${esc(n.slice(0, 60))}</option>`).join("")}<option value="novo">Produto sem venda (usar este nome)</option></select>`;
     const SIT = { planejado: '<span class="selo">planejado</span>', estoque: '<span class="sub">sem plano</span>' };
     const hist = est.filter((g) => g.situacao === "historico"), tab = est.filter((g) => g.situacao !== "historico");
+    const vincs = ((S.est && S.est.apelidos) || []).filter((a) => a.apelido && a.produto_chave).sort((a, b) => (a.nome || "").localeCompare(b.nome || "") || a.apelido.localeCompare(b.apelido));
     const linhas = tab.slice(0, 40).map((g, i) => `<tr><td><div class="td-nome" title="${esc([...g.nomes].join(" · "))}">${esc(g.nome)}</div>${g.vinculado ? "" : `<div class="vinc"><span class="selo">sem vínculo</span> ${selProd(i)} <button class="link" type="button" data-acao="vincular" data-i="${i}" data-nome="${esc(g.nome)}">Salvar</button></div>`}</td>
       <td>${SIT[g.situacao] || ""}</td><td class="num">${g.prontos}</td><td class="num">${g.agendados}</td><td class="num"><b>${g.disponivel}</b></td>
       <td>${g.vinculado ? `<span class="selo ${g.alerta ? "desce" : ""}">${g.texto}</span>` : `<span class="sub">${g.texto}</span>`}</td><td class="num">${g.postados}</td></tr>`).join("");
     return `<div class="card">${topo(`atualizado ${quandoBR(sit.s.ultima_ok)}${sit.velho ? ' · <span class="selo desce">desatualizado</span>' : ""}`)}${alertas.join("")}
       ${tab.length ? `<div class="tabela-caixa"><table><thead><tr><th>Produto</th><th>Situação</th><th class="num">Prontos</th><th class="num">Agendados</th><th class="num">Estoque</th><th>Cobre</th><th class="num">Postados 14 dias</th></tr></thead><tbody>${linhas}</tbody></table></div>`
         : '<p class="vazio">Nenhum vídeo pronto ou agendado nas pastas do Mac.</p>'}
+      ${vincs.length ? `<details class="frase vinculos"><summary><b>Vínculos salvos (${vincs.length})</b>: confira e desfaça um vínculo errado</summary><ul style="list-style:none;padding:0;margin:6px 0 0">${vincs.map((a) => `<li class="vinc" style="margin:0 0 6px"><span>${esc(a.apelido)}</span> <span class="sub">conta como</span> <b title="${esc(a.nome || "")}">${esc((a.nome || a.produto_chave).slice(0, 60))}</b> <button class="link" type="button" data-acao="desvincular" data-apelido="${esc(a.apelido)}" data-nome="${esc((a.nome || a.produto_chave).slice(0, 60))}">Desfazer</button></li>`).join("")}</ul></details>` : ""}
       ${hist.length ? `<p class="frase"><b>Sem estoque e sem publicação planejada</b> (aparecem só pelo histórico de 14 dias ou por um plano que já passou; não geram alerta): ${hist.map((g) => esc(g.nome)).join(", ")}.</p>` : ""}
-      <p class="frase">Prontos = arquivos na pasta agendar. Agendados = arquivos em agendados com data de hoje em diante. Estoque = prontos + agendados. "Cobre" conta ${plural(porDiaProduto(), "vídeo", "vídeos")} do produto por dia (Meu perfil). Postados é só histórico do que passou pelo agendador e não entra na conta. Alerta só para produto <b>planejado</b> (na agenda de hoje em diante ou com arquivo em agendados) que cobre menos de 3 dias. Nome "sem vínculo" não é somado a nenhum produto até você vincular.</p></div>`;
+      <p class="frase">Prontos = arquivos na pasta agendar. Agendados = arquivos em agendados com data de hoje em diante. Estoque = prontos + agendados. "Cobre" conta ${plural(porDiaProduto(), "vídeo", "vídeos")} do produto por dia (Meu perfil). Postados é só histórico do que passou pelo agendador e não entra na conta. Alerta só para produto <b>planejado</b> (na agenda de hoje em diante ou com arquivo em agendados) que cobre menos de 3 dias. Nome "sem vínculo" não é somado a nenhum produto até você vincular. Vinculou errado? Abra <b>Vínculos salvos</b> e clique em <b>Desfazer</b>: o nome volta como "sem vínculo" e você vincula de novo.</p></div>`;
   }
   async function telaVideos(el) {
     S.videosDia = await API.videos(S.diaVideos, S.diaVideos); await carregarRecentes();
@@ -2930,6 +2934,11 @@ e logo depois as cenas, começando de novo na CENA 1. Cada roteiro tem as suas c
         const ops = new Map(opcoesProduto()), chave = v === "novo" ? "proprio:" + normNome(nome).replace(/ /g, "-").slice(0, 70) : v;
         await API.salvarApelido({ apelido: normNome(nome), produto_chave: chave, nome: (v === "novo" ? nome : ops.get(v) || nome).slice(0, 160) });
         aplicarEstoque(await lerEstoque()); toast("Vínculo salvo."); irPara(S.tela, true);
+      } else if (a === "desvincular") {
+        const ap = t.dataset.apelido || "";
+        if (!ap || !confirm(`Desfazer o vínculo de "${ap}" com ${t.dataset.nome || "este produto"}? Os vídeos com esse nome voltam como "sem vínculo" e deixam de contar para esse produto. Os arquivos no seu computador não mudam.`)) return;
+        await API.desfazerApelido(ap);
+        aplicarEstoque(await lerEstoque()); toast("Vínculo desfeito. Vincule o nome ao produto certo."); irPara(S.tela, true);
       } else if (a === "zerar-prontos") {
         const ids = String(t.dataset.ids || "").split(",").map(Number).filter(Boolean);
         if (!ids.length || !confirm(`Tirar ${plural(ids.length, "vídeo pronto", "vídeos prontos")} deste produto da conta? Os arquivos no seu computador não mudam.`)) return;
