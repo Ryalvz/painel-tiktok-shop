@@ -97,4 +97,32 @@ t("buraco na agenda: para no primeiro dia sem vídeo", () => {
   S.est = { sync: syncOk(), apelidos: [ap("a", "A", "A")], arquivos: [arq("A 1.mp4", "agendados", "2026-12-08"), arq("A 2.mp4", "agendados", "2026-12-11")] }; S.vidsRec = [];
   const [g] = estoqueVideos(); assert.strictEqual(g.dias, 1); assert.strictEqual(g.agendados, 2);
 });
+t("mesmo nome com dois códigos do TikTok: uma linha só, no código vinculado", () => {
+  const nome = "Softbox Globo Lantern Bowens Lanterna Balão Chines 65cm";
+  S.brutos = [{ produto_id: "111", produto: "\uFFFC" + nome }, { produto_id: "222", produto: nome }, { produto_id: "333", produto: "Softbox Globo Balão Chines Greika 65cm" }];
+  S.est = { sync: syncOk(), apelidos: [ap("balao chines softbox 65cm", "222", nome)], arquivos: [1, 2, 3, 4, 5].map((i) => arq(`Balao Chines Softbox 65cm teste ${i}.mp4`, "agendar")).concat(arq("Balao Chines Softbox 65cm teste 6.mp4", "agendados", "2026-12-09")) };
+  S.vidsRec = [{ data: "2026-12-09", hora: "12:00:00", produto: nome, status: "agendado" }, { data: "2026-12-07", hora: "12:00:00", produto: nome, status: "postado" }];
+  const l = estoqueVideos(); assert.strictEqual(l.length, 1); const [g] = l;
+  assert.strictEqual(g.chave, "222"); assert.strictEqual(g.nome, nome); assert.strictEqual(g.prontos, 5); assert.strictEqual(g.agendados, 1); assert.strictEqual(g.postados, 1); assert.strictEqual(g.alerta, false);
+  S.vidsRec.push({ data: "2026-12-07", hora: "15:00:00", produto: "Softbox Globo Balão Chines Greika 65cm", status: "postado" });
+  assert.strictEqual(estoqueVideos().length, 2, "produto parecido com outro nome continua separado");
+});
+t("mesmo nome sem vínculo: junta e tira o caractere invisível do nome", () => {
+  S.est.apelidos = []; S.vidsRec = [{ data: "2026-12-09", hora: "12:00:00", produto: "Softbox Globo Lantern Bowens Lanterna Balão Chines 65cm", status: "agendado" }]; S.est.arquivos = [];
+  const l = estoqueVideos(); assert.strictEqual(l.length, 1); assert.ok(!l[0].nome.includes("\uFFFC"));
+});
+t("dois códigos vinculados com nomes diferentes seguem separados", () => {
+  S.brutos = [{ produto_id: "1", produto: "Luz Tubular" }, { produto_id: "2", produto: "Luz Tubular" }];
+  S.est = { sync: syncOk(), apelidos: [ap("luz 12", "1", "Luz 12"), ap("luz 50", "2", "Luz 50")], arquivos: [arq("Luz 12 1.mp4", "agendar"), arq("Luz 50 1.mp4", "agendar")] }; S.vidsRec = [];
+  assert.strictEqual(estoqueVideos().length, 2); S.brutos = [];
+});
+{
+  const A = eval(corte("  const diasEntre = (a, b)", "  // Amostra: vídeos postados desde que chegou") + "\n;({ emTeste, prazoNaVolta, textoPrazoParado })");
+  t("amostra esgotada: prazo para e volta com os mesmos dias", () => {
+    const a = { decisao: "testando", prazo_postar: "2026-12-28", esgotada_em: "2026-12-18" };
+    assert.strictEqual(A.emTeste(a), false); assert.ok(A.textoPrazoParado(a).includes("faltam 10 dias"));
+    assert.strictEqual(A.prazoNaVolta(a, "2027-01-05"), "2027-01-15"); assert.strictEqual(A.prazoNaVolta(a, "2026-12-18"), "2026-12-28");
+    assert.strictEqual(A.prazoNaVolta({ ...a, prazo_postar: null }, "2027-01-05"), null); assert.ok(A.textoPrazoParado({ ...a, prazo_postar: "2026-12-16" }).includes("2 dias atrasada"));
+  });
+}
 console.log(`\n${n} testes passaram`);

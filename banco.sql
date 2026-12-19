@@ -154,6 +154,8 @@ create table if not exists public.amostras (
 );
 -- Quantos vídeos postar da amostra antes de decidir (bateu e não vendeu: o painel avisa pra parar)
 alter table public.amostras add column if not exists meta_videos integer check (meta_videos between 1 and 100);
+-- Esgotou antes de postar: a data em que esgotou (o prazo fica parado). Vazio = disponível.
+alter table public.amostras add column if not exists esgotada_em date;
 
 -- 7. REFERÊNCIAS: vídeos que deram certo, para modelar a copy (aba Criar)
 create table if not exists public.referencias (

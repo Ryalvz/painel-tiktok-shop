@@ -538,9 +538,14 @@
   const chaveConta = () => "painel-perfil-tiktok:" + ((S.user && S.user.id) || "anon");
   function lerConta() { if (!temContas()) return ""; let v = null; try { v = localStorage.getItem(chaveConta()); } catch (_) {} return v === "*" || v === "" || contas().some((c) => c.id === v) ? v : "*"; }
   async function trocarConta(v) {
-    S.conta = v; S.vidsRecEm = 0; try { localStorage.setItem(chaveConta(), v); } catch (_) {}
-    reprocessar(); S.mes = (S.ultimo || hojeISO()).slice(0, 7);
-    [S.amostras, S.videosHoje] = await Promise.all([API.amostras(), API.videos(hojeISO(), hojeISO())]);
+    S.conta = v; S.vidsRecEm = 0; S.syncEm = 0; try { localStorage.setItem(chaveConta(), v); } catch (_) {}
+    const vez = S.trocandoConta = (S.vezConta = (S.vezConta || 0) + 1);
+    try {
+      reprocessar(); S.mes = (S.ultimo || hojeISO()).slice(0, 7);
+      const [am, vh] = await Promise.all([API.amostras(), API.videos(hojeISO(), hojeISO())]);
+      if (S.trocandoConta !== vez) return;   // já trocou de novo: vale a última escolha
+      S.amostras = am; S.videosHoje = vh;
+    } finally { if (S.trocandoConta === vez) S.trocandoConta = 0; }
     montarMenu(); irPara(S.tela);
     atualizarAvisosUI(); agendarSync(true);   // os avisos passam a ser os do perfil escolhido
   }
@@ -710,14 +715,29 @@
   }
   // Quantos vídeos do mesmo produto por dia o plano usa (Meu perfil). 0 = sem limite: a previsão conta 1 por dia.
   const porDiaProduto = () => { const m = +((S.perfil || {}).max_produto); return m > 0 ? m : 1; };
+  // O TikTok às vezes dá dois códigos para o mesmo produto (mesmo nome no extrato). No estoque contam como um só:
+  // vale o código que tem vínculo salvo, senão o primeiro. Dois códigos que você vinculou com nomes diferentes seguem separados.
+  function codigoUnico() {
+    const pai = new Map(), raiz = (x) => { while (pai.has(x)) x = pai.get(x); return x; }, porNome = new Map(), vinc = new Map();
+    ((S.est && S.est.apelidos) || []).forEach((a) => { if (a.produto_chave) vinc.set(a.produto_chave, normNome(a.nome)); });
+    (S.brutos || []).forEach((p) => {
+      const k = p.produto_id && normNome(p.produto); if (!k) return;
+      if (!porNome.has(k)) { porNome.set(k, p.produto_id); return; }
+      const x = raiz(porNome.get(k)), y = raiz(p.produto_id); if (x === y) return;
+      if (vinc.has(x) && vinc.has(y) && vinc.get(x) !== vinc.get(y)) return;
+      if (vinc.has(y) && !vinc.has(x)) pai.set(x, y); else pai.set(y, x);
+    });
+    return raiz;
+  }
+  const limpaNome = (x) => String(x || "").replace(/[\uFFFC\u200B-\u200F\u2060\uFEFF]/g, "").trim();   // o extrato às vezes traz caractere invisível no nome
   // Produto de um nome (arquivo ou agenda): 1) lista de apelidos; 2) nome idêntico ao do extrato do TikTok. Nada de palpite.
   function mapaProdutos() {
-    const ap = new Map(), ext = new Map();
+    const ap = new Map(), ext = new Map(), unico = codigoUnico();
     ((S.est && S.est.apelidos) || []).forEach((a) => { if (a.apelido && a.produto_chave) ap.set(normNome(a.apelido), { chave: a.produto_chave, nome: a.nome || "" }); });
     (S.brutos || []).forEach((p) => { if (p.produto_id && p.produto) { const k = normNome(p.produto); if (!ext.has(k)) ext.set(k, { chave: p.produto_id, nome: "" }); } });
     const cache = new Map(), nomeDe = (chave) => { if (!cache.has(chave)) cache.set(chave, nomeDe0(chave)); return cache.get(chave); };
     const nomeDe0 = (chave) => { const a = [...ap.values()].find((x) => x.chave === chave && x.nome); if (a) return a.nome; const pr = S.produtos[chave]; if (pr && pr.apelido) return pr.apelido; const b = (S.brutos || []).find((p) => p.produto_id === chave); return b ? b.produto : ""; };
-    return (nome) => { const k = normNome(nome), x = ap.get(k) || ext.get(k); return x ? { chave: x.chave, nome: x.nome || nomeDe(x.chave) || nome } : null; };
+    return (nome) => { const k = normNome(nome), x = ap.get(k) || ext.get(k); if (!x) return null; const chave = unico(x.chave); return { chave, nome: limpaNome(x.nome || nomeDe(chave) || nome) }; };
   }
   // Dias que o estoque cobre: a partir de hoje, cada dia precisa de "porDia" vídeos do produto.
   // Agendados ocupam o dia deles; prontos tapam os dias vazios, em ordem; para no primeiro dia que não dá para preencher.
@@ -778,8 +798,19 @@
       .sort((a, b) => Math.abs(b.agora - b.antes) - Math.abs(a.agora - a.antes));
   }
   const assinaturaCom = (x) => x.chave + "|" + Math.round(x.agora * 10);
-  function comVistos() { try { return JSON.parse(localStorage.getItem("painel-com-visto") || "[]"); } catch (_) { return []; } }
+  // "Já vi" da comissão: cada perfil extra tem a sua lista (o principal e "Todos" seguem com a de sempre)
+  const chaveVistos = () => "painel-com-visto" + (contaAtiva() ? ":" + contaAtiva() : "");
+  function comVistos() { try { return JSON.parse(localStorage.getItem(chaveVistos()) || "[]"); } catch (_) { return []; } }
   const comissaoNova = () => { const v = new Set(comVistos()); return mudancasComissao().filter((x) => !v.has(assinaturaCom(x))); };
+  // Amostra que esgotou antes de postar: o prazo para na data em que esgotou e, quando volta, anda os dias que ficou parado
+  const diasEntre = (a, b) => Math.round((new Date(b + "T12:00:00Z") - new Date(a + "T12:00:00Z")) / 864e5);
+  const emTeste = (a) => a.decisao === "testando" && !a.esgotada_em;
+  const prazoNaVolta = (a, h) => (a.prazo_postar ? somaDias(a.prazo_postar, Math.max(0, diasEntre(a.esgotada_em, h))) : null);
+  function textoPrazoParado(a) {
+    if (!a.prazo_postar) return "sem prazo";
+    const d = diasEntre(a.esgotada_em, a.prazo_postar);
+    return d > 0 ? `prazo parado: ${d === 1 ? "falta 1 dia" : `faltam ${d} dias`}` : d === 0 ? "prazo parado: era o último dia" : `prazo parado: já estava ${plural(-d, "dia", "dias")} atrasada`;
+  }
   // Amostra: vídeos postados desde que chegou e pedidos válidos dela
   function testeAmostra(a) {
     const desde = a.recebida_em || "0000-01-01", n18 = String(a.produto || "").toLowerCase().slice(0, 18);
@@ -790,9 +821,9 @@
   }
   const textoEstoque = (g) => `${g.texto}. Em estoque: ${plural(g.prontos, "pronto", "prontos")} e ${plural(g.agendados, "agendado", "agendados")}, para ${plural(g.porDia, "vídeo", "vídeos")} por dia no plano: edite ou grave mais.`;
   function calcAvisos() {
-    // amostra pausada ou que bateu o teste sem vender: não pede mais vídeo dela
-    const testes = S.amostras.filter((a) => a.decisao === "testando").map((a) => ({ a, t: testeAmostra(a) })).filter((x) => x.t.bateu);
-    const parar = S.amostras.filter((a) => a.decisao === "pausar").map((a) => a.produto).concat(testes.filter((x) => !x.t.ped).map((x) => x.a.produto));
+    // amostra pausada, esgotada ou que bateu o teste sem vender: não pede mais vídeo dela
+    const testes = S.amostras.filter(emTeste).map((a) => ({ a, t: testeAmostra(a) })).filter((x) => x.t.bateu);
+    const parar = S.amostras.filter((a) => a.decisao === "pausar" || a.esgotada_em).map((a) => a.produto).concat(testes.filter((x) => !x.t.ped).map((x) => x.a.produto));
     return { semVideo: estoqueVideos().filter((g) => g.alerta && !parar.some((p) => [g.nome, ...g.nomes].some((n) => mesmoProduto(p, n)))), com: comissaoNova(), testes };
   }
   // Para o lembrete da manhã no celular: só quantidades, sem nome de produto nem valor
@@ -849,8 +880,14 @@
   const avNaoLidos = () => avDaVisao().filter(avNaoLido);
   // com vários perfis do TikTok, cada visão (perfil ou "Todos") tem os seus avisos de situação
   const escopoAv = () => (temContas() ? `@${S.conta === "*" ? "todos" : S.conta || "principal"}|` : "");
-  // o que aparece no sino, na faixa e na tela Avisos: só os avisos da visão escolhida; falhas valem para todas
-  const daVisaoAv = (n) => { const ch = String(n.chave || ""), e = escopoAv(); return n.categoria === "falha" || (e ? ch.startsWith(e) : !ch.startsWith("@")); };
+  // o que aparece no sino, na faixa e na tela Avisos: só os avisos da visão escolhida. Falha aparece no perfil em que aconteceu e em "Todos"
+  // (as de antes, sem perfil guardado, ficam no principal); sem vários perfis, aparecem todas.
+  const daVisaoAv = (n) => {
+    const ch = String(n.chave || ""), e = escopoAv();
+    if (n.categoria === "falha") return !e || S.conta === "*" || ch.startsWith(e) || (!S.conta && !ch.startsWith("@"));
+    return e ? ch.startsWith(e) : !ch.startsWith("@");
+  };
+  const nomeVisao = () => (S.conta === "*" ? "Todos os perfis" : nomeConta(S.conta || ""));
   const avDaVisao = () => (S.notifs || []).filter(daVisaoAv);
   // estoque das pastas do Mac: só no perfil principal e em "Todos"
   const estoqueDaVisao = () => !temContas() || S.conta === "" || S.conta === "*";
@@ -896,10 +933,10 @@
       foco(analiseProdutos()).apostas.forEach((x) => add({ pref: `oport:${x.tend}:${x.chave}`, categoria: "oportunidade", titulo: x.nome, tela: "produtos",
         texto: `${x.tend}: ${real(x.a)} nos últimos ${S.janela} dias${x.b ? ` contra ${real(x.b)} antes` : ""}, em pelo menos 3 dias diferentes. Grave mais desse.` }));
     }
-    S.amostras.filter((a) => a.decisao === "testando" && a.prazo_postar && a.prazo_postar < h).forEach((a) => add({ pref: `amostra:${a.id}:prazo`, categoria: "rotina", titulo: a.produto, tela: "amostras",
+    S.amostras.filter((a) => emTeste(a) && a.prazo_postar && a.prazo_postar < h).forEach((a) => add({ pref: `amostra:${a.id}:prazo`, categoria: "rotina", titulo: a.produto, tela: "amostras",
       texto: `O prazo para postar venceu em ${dataBR(a.prazo_postar)}.` }));
     // extrato do dia (o mesmo "Bom dia! Hora de subir o extrato." de antes): aparece de manhã e sai quando o extrato do dia chega
-    const subiuHoje = (S.importacoes || []).some((i) => { const d = new Date(i.importado_em); return !isNaN(d) && `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` === h; });
+    const subiuHoje = daConta(S.importacoes || []).some((i) => { const d = new Date(i.importado_em); return !isNaN(d) && `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` === h; });
     const hr = new Date().getHours();
     if (!subiuHoje && hr >= 5) add({ pref: `extrato:${h}`, categoria: "rotina", titulo: "Hora de subir o extrato", tela: "importar", soCriarAte: 12,
       texto: "Baixe o relatório de pedidos no app do TikTok e suba aqui: o Hoje e as sugestões do dia ficam certinhos." });
@@ -923,19 +960,24 @@
   function registrarFalha(tipo, erro) {
     if (!S.user) return;
     const [titulo, tela] = TIPOS_FALHA[tipo] || TIPOS_FALHA.acao, agora = new Date(), msg = String(erro && erro.message ? traduz(erro) : erro || "").slice(0, 400);
-    const n = { chave: `falha:${tipo}:${Math.floor(agora.getTime() / 6e5)}`, categoria: "falha", prioridade: 2, titulo, tela, texto: msg || "Tente de novo em alguns minutos.", dados: { evento: true }, criado_em: agora.toISOString() };
+    const n = { chave: `${escopoAv()}falha:${tipo}:${Math.floor(agora.getTime() / 6e5)}`, categoria: "falha", prioridade: 2, titulo, tela, texto: msg || "Tente de novo em alguns minutos.", dados: { evento: true }, criado_em: agora.toISOString() };
     const fila = lerFila(); if (!fila.some((x) => x.chave === n.chave)) { fila.push(n); try { localStorage.setItem(chaveFila(), JSON.stringify(fila.slice(-20))); } catch (_) {} }
     if (S.notifs && !S.notifs.some((x) => x.chave === n.chave)) { S.notifs.unshift({ id: -Date.now(), lida_em: null, arquivada_em: null, resolvida_em: null, ...n }); atualizarAvisosUI(); }
     agendarSync(true);
   }
 
-  let syncTimer = null;
-  function agendarSync(forcar) { clearTimeout(syncTimer); syncTimer = setTimeout(() => sincronizarAvisos(forcar), forcar ? 50 : 400); }
+  let syncTimer = null, syncForca = false;   // um pedido comum que chega depois não cancela o "confere agora" (ex.: troca de perfil)
+  function agendarSync(forcar) {
+    syncForca = syncForca || !!forcar; clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => { const f = syncForca; syncForca = false; sincronizarAvisos(f); }, syncForca ? 50 : 400);
+  }
   async function sincronizarAvisos(forcar) {
     if (S.provisorio || !S.perfil || !S.user) return;                    // só com os números do banco
     if (!forcar && S.syncEm && Date.now() - S.syncEm < 15000) return;
+    if (S.trocandoConta) return;                                         // trocando de perfil: a troca chama a conferência no fim
     if (S.syncando) { S.syncDeNovo = true; return; }
     S.syncando = true;
+    const contaIni = S.conta;
     try {
       const fila = lerFila();
       if (fila.length) { await API.novasNotificacoes(fila); try { localStorage.removeItem(chaveFila()); } catch (_) {} }
@@ -943,6 +985,7 @@
       const vidsOk = !!S.vidsRecEm;   // sem a lista de vídeos não dá para saber: não cria nem resolve avisos de vídeo
       const estOk = estoqueConfiavel(vidsOk);   // sem foto do estoque recente: não cria nem resolve avisos de estoque
       let lista = await API.notificacoes();
+      if (S.trocandoConta || S.conta !== contaIni) { S.syncDeNovo = true; return; }   // trocou de perfil no meio: não grava os números de um no outro
       const h = hojeISO(), esc = escopoAv(), agora = new Date().toISOString(), hr = new Date().getHours(), vistos = new Set(comVistos()), chImp = "painel-com-importado:" + S.user.id, importar1 = !localStorage.getItem(chImp);
       const atuais = avisosAtuais(vidsOk), prefsAtuais = new Set(atuais.map((a) => esc + a.pref));
       const ultimoDe = new Map(); lista.forEach((n) => { const pf = prefDe(n.chave); if (!ultimoDe.has(pf)) ultimoDe.set(pf, n); });   // lista vem do mais novo para o mais velho
@@ -966,7 +1009,7 @@
         if (!n.resolvida_em && (n.dados || {}).sit && !(n.dados || {}).evento && pf.startsWith(esc) && (esc || !pf.startsWith("@")) && !prefsAtuais.has(pf) && ultimoDe.get(pf) === n && podeMexerAviso(pf.slice(esc.length), vidsOk, estOk)) {
           if (pf.startsWith(esc + "extrato:") && hr >= 12 && pf === esc + `extrato:${h}`) return;   // extrato do dia não enviado: continua valendo à tarde
           patches.push([n.id, { resolvida_em: agora }]); }
-        else if (importar1 && n.categoria === "comissao" && !n.lida_em && vistos.has((n.dados || {}).assinatura)) patches.push([n.id, { lida_em: agora }]); });   // "Já vi" antigo deste aparelho: importa uma vez só
+        else if (importar1 && daVisaoAv(n) && n.categoria === "comissao" && !n.lida_em && vistos.has((n.dados || {}).assinatura)) patches.push([n.id, { lida_em: agora }]); });   // "Já vi" antigo deste aparelho: importa uma vez só
       if (novos.length) await API.novasNotificacoes(novos);
       if (fila.length || novos.some((x) => x.prioridade === 2) || patches.some(([, p]) => p.prioridade === 2)) avisarServidor();   // urgente novo: confere o envio agora
       const grupos = new Map(); patches.forEach(([id, p]) => { const k = JSON.stringify(p); if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(id); });
@@ -993,7 +1036,7 @@
     if ("lida_em" in p) {   // o "Já vi" deste aparelho acompanha: lido entra, não lido sai (senão a próxima conferência marcaria de novo)
       const v = new Set(comVistos()), ant = JSON.stringify([...v]);
       (S.notifs || []).forEach((n) => { const as = (n.dados || {}).assinatura; if (ids.includes(n.id) && n.categoria === "comissao" && as) { if (p.lida_em) v.add(as); else v.delete(as); } });
-      if (JSON.stringify([...v]) !== ant) try { localStorage.setItem("painel-com-visto", JSON.stringify([...v].slice(-300))); } catch (_) {} }
+      if (JSON.stringify([...v]) !== ant) try { localStorage.setItem(chaveVistos(), JSON.stringify([...v].slice(-300))); } catch (_) {} }
     atualizarAvisosUI();
   }
 
@@ -1032,7 +1075,7 @@
   }
   function desenharCaixa() {
     const box = $("#caixaAvisos"), cat = S.caixaCat || "", base = avDaVisao().filter(avAtivo).filter(noSino), l = base.filter((n) => !cat || n.categoria === cat).sort(ordemAv).slice(0, 8), c = contagemCats(base.filter((n) => !n.lida_em));
-    box.innerHTML = `<div class="cx-topo"><b>Avisos</b><span class="espaco"></span>${avNaoLidos().length ? '<button class="link" type="button" data-acao="aviso-todas-lidas">Marcar todas como lidas</button>' : ""}</div>
+    box.innerHTML = `<div class="cx-topo"><b>Avisos</b>${temContas() ? `<span class="sub">${esc(nomeVisao())}</span>` : ""}<span class="espaco"></span>${avNaoLidos().length ? '<button class="link" type="button" data-acao="aviso-todas-lidas">Marcar todas como lidas</button>' : ""}</div>
       <div class="cx-chips"><button type="button" class="chip-av${cat ? "" : " on"}" data-acao="caixa-cat" data-cat="">Todas</button>${ORDEM_CAT.filter((k) => base.some((n) => n.categoria === k)).map((k) => `<button type="button" class="chip-av cat-${k}${cat === k ? " on" : ""}" data-acao="caixa-cat" data-cat="${k}">${esc(CAT_AV[k].nome)}${c[k] ? ` <b>${c[k]}</b>` : ""}</button>`).join("")}</div>
       ${S.notifs == null ? '<p class="vazio">Carregando...</p>' : S.semTabelaAv ? '<p class="vazio">Falta criar a tabela de avisos no Supabase (arquivo notificacoes.sql).</p>' : l.length ? `<ul class="av-lista">${l.map((n) => itemAviso(n, true)).join("")}</ul>` : '<p class="vazio">Nenhum aviso agora.</p>'}
       <div class="cx-rodape"><button class="link" type="button" data-tela="avisos">Abrir a central de avisos</button></div>`;
@@ -1066,7 +1109,7 @@
     const l = daAba.filter((n) => !cat || n.categoria === cat), c = contagemCats(daAba), nNao = avNaoLidos().length;
     const porDia = new Map(); l.forEach((n) => { const d = new Date(n.criado_em), k = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; if (!porDia.has(k)) porDia.set(k, []); porDia.get(k).push(n); });
     const rotDia = (k) => (k === hojeISO() ? "Hoje" : k === somaDias(hojeISO(), -1) ? "Ontem" : dataBR(k));
-    el.innerHTML = `<div class="tela-avisos"><div class="cabeca"><div><h1>Avisos</h1><p>Estoque de vídeos, comissão, oportunidades, rotina, vídeos e falhas. Histórico dos últimos 90 dias.</p></div>
+    el.innerHTML = `<div class="tela-avisos"><div class="cabeca"><div><h1>Avisos</h1><p>${temContas() ? `Mostrando só os avisos de <b>${esc(nomeVisao())}</b>. ` : ""}Estoque de vídeos, comissão, oportunidades, rotina, vídeos e falhas. Histórico dos últimos 90 dias.</p></div>
         ${nNao ? '<button class="btn sec pequeno" type="button" data-acao="aviso-todas-lidas">Marcar todas como lidas</button>' : ""}</div>
       ${S.semTabelaAv ? `<div class="aviso"><span><b>Falta criar a tabela de avisos.</b> No Supabase, abra SQL Editor > New query, cole o arquivo notificacoes.sql e clique em Run.</span></div>` : ""}
       <div class="card">
@@ -1143,6 +1186,19 @@
     });
     return { lista: l, fim, ini30, iniA, iniB, fimB };
   }
+  // Produtos de um mês (só para ver na tela Produtos: sugestões, focos e avisos seguem nos últimos 30 dias)
+  // Compara com o mesmo pedaço do mês anterior, como em Resultados.
+  function produtosDoMes(mes) {
+    const per = periodo(mes), m = new Map();
+    const novo = (p) => ({ chave: p.chave, produto_id: p.produto_id, nome: p.nome, original: p.produto, categoria: p.categoria, subcategoria: p.subcategoria, esgotado: esgotadoDesde(p.produto_id), g30: 0, c30: 0, i30: 0, dias: new Set(), cont: new Set(), ant: 0, spark: new Array(per.N).fill(0) });
+    entre(per.ini, per.fim, valido).forEach((p) => { const x = m.get(p.chave) || novo(p); x.g30 += p.g; x.c30 += p.c; x.i30 += p.i; x.dias.add(p.dia); if (p.conteudo_id) x.cont.add(p.conteudo_id); x.spark[+p.dia.slice(8, 10) - 1] += p.g; m.set(p.chave, x); });
+    entre(per.iniAnt, per.fimAnt, valido).forEach((p) => { const x = m.get(p.chave); if (x) x.ant += p.g; });
+    const l = [...m.values()].filter((x) => x.g30 > 0).sort((a, b) => b.c30 - a.c30 || b.g30 - a.g30), tot = l.reduce((s, x) => s + x.c30, 0);
+    let ac = 0;
+    l.forEach((x) => { x.share = tot ? x.c30 / tot * 100 : 0; ac += x.share; x.acum = ac; x.var = x.ant ? (x.g30 / x.ant - 1) * 100 : null;
+      x.sinal = x.dias.size >= 10 && x.cont.size >= 2 ? "Recorrente" : x.dias.size >= 4 ? "Repetindo" : "Pontual"; if (x.spark.length < 2) x.spark.push(x.spark[0] || 0); });
+    return { lista: l, fim: per.fim, ini30: per.ini, per };
+  }
   // Onde focar: principais, apostas (começando a vender) e esfriando
   function foco(an) {
     const l = an.lista.filter((x) => !x.esgotado), fortes = l.filter((x) => x.dias.size >= 10);
@@ -1186,7 +1242,7 @@
     const usados = new Set([...f.principais.map((x) => x.chave), ...an.lista.filter((x) => prin.some((y) => y.produto === x.nome)).map((x) => x.chave)]);
     const filaC = [...f.apostas.filter((x) => !usados.has(x.chave)), ...an.lista.filter((x) => !x.esgotado && !usados.has(x.chave) && !f.apostas.includes(x) && x.tend !== "Esfriando")];
     const com = filaC.slice(0, nC).map((x) => ({ produto: x.nome, bloco: "com_vendas", tag: x.tend === "Novo" || x.tend === "Acelerando" ? x.tend : "" }));
-    const testes = S.amostras.filter((a) => a.decisao === "testando").sort((a, b) => String(a.prazo_postar || "9").localeCompare(String(b.prazo_postar || "9"))).slice(0, nT).map((a) => ({ produto: a.produto, bloco: "teste", tag: a.prazo_postar ? `postar até ${dataBR(a.prazo_postar)}` : "amostra" }));
+    const testes = S.amostras.filter(emTeste).sort((a, b) => String(a.prazo_postar || "9").localeCompare(String(b.prazo_postar || "9"))).slice(0, nT).map((a) => ({ produto: a.produto, bloco: "teste", tag: a.prazo_postar ? `postar até ${dataBR(a.prazo_postar)}` : "amostra" }));
     return { N, nP, nC, nT, prin, com, testes };
   }
   // Horários livres de 30 em 30 min entre 8h e 23h, longe dos que já existem
@@ -1308,7 +1364,7 @@
   const NOMES = Object.fromEntries([...TELAS, ["perfil", "Meu perfil"]]);
 
   function montarMenu() {
-    const atrasadas = S.amostras.filter((a) => a.decisao === "testando" && a.prazo_postar && a.prazo_postar < hojeISO()).length;
+    const atrasadas = S.amostras.filter((a) => emTeste(a) && a.prazo_postar && a.prazo_postar < hojeISO()).length;
     $("#menuItens").innerHTML = TELAS.map(([id, nome]) => `<button class="menu-item" type="button" data-tela="${id}" data-dica="${nome}"${S.tela === id ? ' aria-current="page"' : ""}><svg class="i" viewBox="0 0 24 24">${ICONES[id]}</svg><span class="rotulo">${nome}</span>${id === "amostras" && atrasadas ? `<span class="bolinha" title="amostras com prazo vencido">${atrasadas}</span>` : ""}${id === "avisos" ? `<span class="bolinha" title="avisos não lidos"${avNaoLidos().filter(noSino).length ? "" : " hidden"}>${Math.min(avNaoLidos().filter(noSino).length, 99)}</span>` : ""}</button>`).join("");
     $$('.menu-rodape [data-tela]').forEach((b) => b.toggleAttribute("aria-current", S.tela === b.dataset.tela));
     $$(".assina").forEach((el) => { el.textContent = (S.perfil.nome || "").trim() || "Meu painel"; });
@@ -1810,9 +1866,15 @@
     $("#buscaPed").addEventListener("input", (e) => { S.pedBusca = e.target.value; clearTimeout(telaPedidos.t); telaPedidos.t = setTimeout(() => { telaPedidos(el); const b = $("#buscaPed"); b.focus(); b.setSelectionRange(b.value.length, b.value.length); }, 250); });
   }
   async function telaProdutos(el) {
-    const cab = `<div class="cabeca"><div><h1>Produtos</h1><p>Últimos 30 dias com dados${S.ultimo ? `, até ${dataBR(S.ultimo)}` : ""}. Ordenado pela comissão.</p></div></div>`;
-    if (!S.pedidos.length) { el.innerHTML = cab + semDados(); return; }
-    const an = analiseProdutos();
+    const cabeca = (p, ctr) => `<div class="cabeca"><div><h1>Produtos</h1><p>${p}</p></div>${ctr || ""}</div>`;
+    if (!S.pedidos.length) { el.innerHTML = cabeca("Seus produtos, ordenados pela comissão.") + semDados(); return; }
+    const mesIni = S.pedidos[0].mes, mesFim = S.ultimo.slice(0, 7);
+    let mes = S.prodMes || ""; if (mes) mes = S.prodMes = mes < mesIni ? mesIni : mes > mesFim ? mesFim : mes;   // trocou de perfil: fica nos meses que ele tem
+    const an = mes ? produtosDoMes(mes) : analiseProdutos();
+    const cab = cabeca(mes ? `${nomeMes(mes)[0].toUpperCase() + nomeMes(mes).slice(1)}, de ${dataBR(an.per.ini)} a ${dataBR(an.per.fim)}. Ordenado pela comissão.` : `Últimos 30 dias com dados, até ${dataBR(S.ultimo)}. Ordenado pela comissão.`,
+      `<div class="periodo-topo"><button type="button" class="chip" data-acao="prod-per" data-v="30" aria-pressed="${!mes}">Últimos 30 dias</button>${mes
+        ? `<div class="seletor-mes"><button type="button" data-acao="prod-mes" data-n="-1" aria-label="Mês anterior"${mes <= mesIni ? " disabled" : ""}>‹</button><span>${nomeMes(mes)}</span><button type="button" data-acao="prod-mes" data-n="1" aria-label="Próximo mês"${mes >= mesFim ? " disabled" : ""}>›</button></div>`
+        : '<button type="button" class="chip" data-acao="prod-per" data-v="mes" aria-pressed="false">Ver por mês</button>'}</div>`);
     const ine = new Map(); entre(an.ini30, an.fim).forEach((p) => { const x = ine.get(p.chave) || { t: 0, i: 0 }; x.t += p.itens || 0; if (p.cat === "ine") x.i += p.itens || 0; ine.set(p.chave, x); });
     let l = an.lista;
     if (S.filtroCat !== "todas") l = l.filter((x) => x.categoria === S.filtroCat);
@@ -1820,12 +1882,12 @@
     const ord = { c30: (a, b) => b.c30 - a.c30, g30: (a, b) => b.g30 - a.g30, dias: (a, b) => b.dias.size - a.dias.size, var: (a, b) => (b.var ?? -1e9) - (a.var ?? -1e9) }[S.ordem];
     l = [...l].sort(ord);
     const presentes = new Set(an.lista.map((x) => x.categoria));
-    const tendSelo = (x) => `<span class="selo ${x.tend === "Novo" ? "novo" : x.tend === "Acelerando" ? "sobe" : x.tend === "Esfriando" ? "desce" : ""}">${x.tend}${x.var != null && x.tend !== "Novo" ? ` ${x.var > 0 ? "▲" : "▼"} ${pct(Math.abs(x.var))}` : ""}</span>`;
+    const tendSelo = (x) => mes ? (x.var == null ? '<span class="selo">sem venda antes</span>' : `<span class="selo ${x.var > 0 ? "sobe" : x.var < 0 ? "desce" : ""}">${x.var > 0 ? "▲" : x.var < 0 ? "▼" : "="} ${pct(Math.abs(x.var))}</span>`) : `<span class="selo ${x.tend === "Novo" ? "novo" : x.tend === "Acelerando" ? "sobe" : x.tend === "Esfriando" ? "desce" : ""}">${x.tend}${x.var != null && x.tend !== "Novo" ? ` ${x.var > 0 ? "▲" : "▼"} ${pct(Math.abs(x.var))}` : ""}</span>`;
     el.innerHTML = cab + `
       <div class="card"><div class="card-topo"><div class="chips">${[["todas", "Todas"], ...Object.entries(CATS).filter(([k]) => presentes.has(k))].map(([k, n]) => `<button class="chip" type="button" data-acao="cat" data-cat="${k}" aria-pressed="${S.filtroCat === k}">${esc(n)}</button>`).join("")}</div>
         <span class="espaco"></span><input class="inp busca" id="buscaProd" type="search" placeholder="Buscar produto" value="${esc(S.busca)}">
         <select class="inp" id="ordemProd" style="width:auto">${[["c30", "Maior comissão"], ["g30", "Maior venda"], ["dias", "Mais dias vendendo"], ["var", "Mais crescendo"]].map(([k, n]) => `<option value="${k}"${S.ordem === k ? " selected" : ""}>${n}</option>`).join("")}</select></div>
-        <div class="tabela-caixa"><table><thead><tr><th>Produto</th><th>Categoria</th><th>Estoque</th><th>Sinal</th><th>Tendência</th><th>14 dias</th><th class="num">Dias c/ venda</th><th class="num">Vendas</th><th class="num">Comissão</th><th class="num">% do total</th><th class="num">% inelegível</th></tr></thead><tbody>
+        <div class="tabela-caixa"><table><thead><tr><th>Produto</th><th>Categoria</th><th>Estoque</th><th>Sinal</th><th>${mes ? "Contra o mês anterior" : "Tendência"}</th><th>${mes ? "No mês" : "14 dias"}</th><th class="num">Dias c/ venda</th><th class="num">Vendas</th><th class="num">Comissão</th><th class="num">% do total</th><th class="num">% inelegível</th></tr></thead><tbody>
         ${l.map((x) => { const q = ine.get(x.chave) || { t: 0, i: 0 }, pi = q.t ? q.i / q.t * 100 : 0; return `<tr${x.acum - x.share < 80 ? ' style="background:rgba(168,134,74,.06)"' : ""}>
           <td><div class="td-nome" title="${esc(x.original || x.nome)}">${esc(x.nome)}</div></td>
           <td>${x.produto_id ? seletorCat(x) : esc(CATS[x.categoria] + (x.subcategoria ? " · " + x.subcategoria : ""))}</td>
@@ -1835,7 +1897,7 @@
           <td class="num">${x.dias.size}</td><td class="num">${real(x.g30)}</td><td class="num"><b>${real(x.c30)}</b></td><td class="num">${pct(x.share)}</td>
           <td class="num"${pi > 15 ? ' style="color:var(--vermelho);font-weight:700"' : ""}>${pct(pi)}</td></tr>`; }).join("") || '<tr><td colspan="11"><p class="vazio">Nenhum produto com esse filtro.</p></td></tr>'}
         </tbody></table></div>
-        <p class="frase">Linhas em destaque: os produtos que juntos fazem 80% da sua comissão. Recorrente: vendeu em 10 dias ou mais, por 2 vídeos ou mais (não depende de um vídeo só). Repetindo: 4 dias ou mais. Tendência compara os últimos ${S.janela} dias com os ${S.janela} anteriores. A categoria vem do nome do produto: se errar, troque na lista. Esgotado sai das sugestões e volta sozinho quando vender de novo.</p></div>`;
+        <p class="frase">Linhas em destaque: os produtos que juntos fazem 80% da sua comissão. Recorrente: vendeu em 10 dias ou mais, por 2 vídeos ou mais (não depende de um vídeo só). Repetindo: 4 dias ou mais. ${mes ? `A comparação é das vendas do dia 1 ao ${an.per.N} com o mesmo pedaço de ${MESES[+an.per.ant.slice(5, 7) - 1]}. Ver por mês não muda as sugestões: elas seguem nos últimos 30 dias.` : `Tendência compara os últimos ${S.janela} dias com os ${S.janela} anteriores.`} A categoria vem do nome do produto: se errar, troque na lista. Esgotado sai das sugestões e volta sozinho quando vender de novo.</p></div>`;
     $("#buscaProd").addEventListener("input", (e) => { S.busca = e.target.value; clearTimeout(telaProdutos.t); telaProdutos.t = setTimeout(() => { telaProdutos(el).then(() => { const b = $("#buscaProd"); b.focus(); b.setSelectionRange(b.value.length, b.value.length); }); }, 250); });
     $("#ordemProd").addEventListener("change", (e) => { S.ordem = e.target.value; telaProdutos(el); });
   }
@@ -1863,7 +1925,7 @@
     const esfr = an.lista.filter((x) => x.tend === "Esfriando").slice(0, 5).map((x) => `- ${x.nome.slice(0, 80)} (${x.var != null ? Math.round(x.var) + "%" : ""})`);
     const vids = new Map(); entre(ini, fim, (p) => valido(p) && p.conteudo_id).forEach((p) => { const x = vids.get(p.conteudo_id) || { id: p.conteudo_id, c: 0, ped: new Set(), prods: new Set(), tipo: p.tipo_conteudo || "" }; x.c += p.c; x.ped.add(p.pedido_id); x.prods.add(p.nome.slice(0, 50)); vids.set(p.conteudo_id, x); });
     const topV = [...vids.values()].sort((a, b) => b.c - a.c).slice(0, 5).map((x) => { const q = postadoPeloId(x.id); return `- ${x.tipo || "Conteúdo"}${q ? " postado em " + dataBR(q) : ""}: ${[...x.prods].join(" + ")}, ${x.ped.size} pedidos, ${real(x.c)} de comissão`; });
-    const testes = S.amostras.filter((a) => a.decisao === "testando").map((a) => `- ${a.produto.slice(0, 80)}${a.prazo_postar ? " (postar até " + dataBR(a.prazo_postar) + ")" : ""}`);
+    const testes = S.amostras.filter((a) => a.decisao === "testando").map((a) => `- ${a.produto.slice(0, 80)}${a.esgotada_em ? " (ESGOTADA, não dá para postar agora)" : a.prazo_postar ? " (postar até " + dataBR(a.prazo_postar) + ")" : ""}`);
     const ineP = t.g + t.gIne ? Math.round(t.gIne / (t.g + t.gIne) * 100) : 0;
     return [
       `Você é meu estrategista de TikTok Shop. Analise SÓ os números abaixo (não invente dado que não está aqui) e me diga o que fazer nos próximos ${dias} dias.`,
@@ -1936,9 +1998,9 @@
   // Cartão "Estoque de vídeos por produto" (tela Vídeos)
   const quandoBR = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : `${pad(d.getDate())}/${pad(d.getMonth() + 1)} às ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
   function opcoesProduto() {
-    const m = new Map();
-    ((S.est && S.est.apelidos) || []).forEach((a) => { if (a.produto_chave && !m.has(a.produto_chave)) m.set(a.produto_chave, a.nome || a.produto_chave); });
-    (S.pedidos || []).forEach((p) => { if (p.produto_id && !m.has(p.produto_id)) m.set(p.produto_id, p.nome); });
+    const m = new Map(), unico = codigoUnico();   // o mesmo produto aparece uma vez só na lista
+    ((S.est && S.est.apelidos) || []).forEach((a) => { const k = a.produto_chave && unico(a.produto_chave); if (k && !m.has(k)) m.set(k, limpaNome(a.nome) || k); });
+    (S.pedidos || []).forEach((p) => { const k = p.produto_id && unico(p.produto_id); if (k && !m.has(k)) m.set(k, limpaNome(p.nome)); });
     return [...m].sort((a, b) => a[1].localeCompare(b[1]));
   }
   function cardEstoque() {
@@ -2032,13 +2094,14 @@
           <button class="btn pequeno" type="submit">Adicionar</button>
         </form></div>
       <div class="card"><div class="tabela-caixa"><table><thead><tr><th>Produto</th><th>Recebi</th><th>Postar até</th><th class="num">Custo (R$)</th><th class="num">Comissão já gerada</th><th class="num">Vídeos postados</th><th class="num">Vídeos pra testar</th><th>Decisão</th><th></th></tr></thead><tbody>
-        ${l.map((a) => { const atras = a.decisao === "testando" && a.prazo_postar && a.prazo_postar < hoje; return `<tr><td><div class="td-nome">${esc(a.produto)}</div></td><td>${dataBR(a.recebida_em)}</td><td>${a.prazo_postar ? `<span class="selo ${atras ? "desce" : ""}">${dataBR(a.prazo_postar)}${atras ? " · atrasada" : ""}</span>` : ""}</td><td class="num"><input class="inp inp-tab" type="number" min="0" step="0.01" value="${(+a.custo || 0).toFixed(2)}" data-acao="custo-amostra" data-id="${a.id}" aria-label="Custo de ${esc(a.produto)}"></td><td class="num">${real(vendasDe(a.produto))}</td>
-          <td class="num">${(() => { const t = testeAmostra(a); return `<input class="inp inp-tab" type="number" min="0" max="200" step="1" value="${t.post}" data-acao="postados-amostra" data-id="${a.id}" aria-label="Vídeos postados de ${esc(a.produto)}" title="Postou pelo celular? Corrija aqui">${t.bateu && a.decisao === "testando" ? `<br><span class="selo ${t.ped ? "sobe" : "desce"}">${t.ped ? "teste concluído" : "pare de testar"}</span>` : ""}`; })()}</td>
+        ${l.map((a) => { const atras = emTeste(a) && a.prazo_postar && a.prazo_postar < hoje; return `<tr><td><div class="td-nome">${esc(a.produto)}</div></td><td>${dataBR(a.recebida_em)}</td><td>${a.esgotada_em ? `<span class="selo alerta">Esgotada desde ${dataBR(a.esgotada_em)}</span><br><span class="sub">${textoPrazoParado(a)}</span><br><button class="link" type="button" data-acao="amostra-voltou" data-id="${a.id}">voltou ao estoque</button>`
+            : `${a.prazo_postar ? `<span class="selo ${atras ? "desce" : ""}">${dataBR(a.prazo_postar)}${atras ? " · atrasada" : ""}</span><br>` : ""}<button class="link" type="button" data-acao="amostra-esgotou" data-id="${a.id}">marcar esgotada</button>`}</td><td class="num"><input class="inp inp-tab" type="number" min="0" step="0.01" value="${(+a.custo || 0).toFixed(2)}" data-acao="custo-amostra" data-id="${a.id}" aria-label="Custo de ${esc(a.produto)}"></td><td class="num">${real(vendasDe(a.produto))}</td>
+          <td class="num">${(() => { const t = testeAmostra(a); return `<input class="inp inp-tab" type="number" min="0" max="200" step="1" value="${t.post}" data-acao="postados-amostra" data-id="${a.id}" aria-label="Vídeos postados de ${esc(a.produto)}" title="Postou pelo celular? Corrija aqui">${t.bateu && emTeste(a) ? `<br><span class="selo ${t.ped ? "sobe" : "desce"}">${t.ped ? "teste concluído" : "pare de testar"}</span>` : ""}`; })()}</td>
           <td class="num"><input class="inp inp-tab" type="number" min="1" max="100" step="1" value="${+a.meta_videos || ""}" placeholder="-" data-acao="meta-amostra" data-id="${a.id}" aria-label="Vídeos pra testar ${esc(a.produto)}"></td>
           <td><select class="inp" data-acao="decisao" data-id="${a.id}" aria-label="Decisão">${Object.entries(DECISOES).map(([k, n]) => `<option value="${k}"${a.decisao === k ? " selected" : ""}>${n}</option>`).join("")}</select></td>
           <td><button class="x" type="button" data-acao="apagar-amostra" data-id="${a.id}" aria-label="Apagar">×</button></td></tr>`; }).join("") || '<tr><td colspan="9"><p class="vazio">Nenhuma amostra cadastrada.</p></td></tr>'}
       </tbody></table></div>
-      <p class="frase">As amostras em "Testando" entram nos testes do plano do dia, a de prazo mais perto primeiro. Comissão já gerada procura o nome do produto nos seus pedidos. Custo, vídeos postados e vídeos pra testar você muda direto na tabela (postou direto pelo celular? corrija o número de postados). Bateu os vídeos pra testar sem venda? O painel avisa pra parar.</p></div>`;
+      <p class="frase">As amostras em "Testando" entram nos testes do plano do dia, a de prazo mais perto primeiro. Comissão já gerada procura o nome do produto nos seus pedidos. Custo, vídeos postados e vídeos pra testar você muda direto na tabela (postou direto pelo celular? corrija o número de postados). Bateu os vídeos pra testar sem venda? O painel avisa pra parar. <b>Esgotou antes de você postar?</b> Clique em "marcar esgotada": o prazo para de contar e ela sai das sugestões e dos avisos. Quando voltar, clique em "voltou ao estoque" e o prazo continua com os mesmos dias que faltavam.</p></div>`;
     $("#formAmostra").addEventListener("submit", async (e) => {
       e.preventDefault(); const produto = $("#aProd").value.trim(); if (!produto) return;
       const a = await API.novaAmostra({ produto: produto.slice(0, 300), recebida_em: $("#aReceb").value || null, prazo_postar: $("#aPrazo").value || null, custo: Number($("#aCusto").value) || 0, decisao: "testando", ...(+$("#aMeta").value > 0 ? { meta_videos: Math.min(100, Math.round(+$("#aMeta").value)) } : {}) });
@@ -2312,7 +2375,7 @@
   ];
   function planoComecando() {
     const N = Math.max(1, metaVideos());
-    const l = S.amostras.filter((a) => a.decisao === "testando" || a.decisao === "escalar")
+    const l = S.amostras.filter((a) => !a.esgotada_em && (a.decisao === "testando" || a.decisao === "escalar"))
       .sort((a, b) => (a.decisao === "escalar" ? -1 : 0) - (b.decisao === "escalar" ? -1 : 0) || String(a.prazo_postar || "9").localeCompare(String(b.prazo_postar || "9")));
     const lista = []; for (let k = 0; k < N && l.length; k++) { const a = l[k % l.length]; lista.push({ produto: a.produto, bloco: "teste", tag: a.decisao === "escalar" ? "Escalar" : "" }); }
     return { N, lista, produtos: l.length };
@@ -2774,6 +2837,8 @@ e logo depois as cenas, começando de novo na CENA 1. Cada roteiro tem as suas c
         const sg = sugestaoMeta(); if (!sg) return; await salvarMeta(sg.valor); toast(`Meta de ${real(sg.valor)} salva${temContas() ? " para " + nomeConta(contaAtiva()) : ""}.`); irPara(S.tela);
       } else if (a === "periodo") { S.mes = t.dataset.v === "tudo" ? "tudo" : (S.ultimo || hojeISO()).slice(0, 7); irPara("resultados");
       } else if (a === "mes") { S.mes = mesDesloca(S.mes, +t.dataset.n); irPara("resultados"); }
+      else if (a === "prod-per") { S.prodMes = t.dataset.v === "mes" ? S.ultimo.slice(0, 7) : ""; irPara("produtos", true); }
+      else if (a === "prod-mes") { S.prodMes = mesDesloca(S.prodMes || S.ultimo.slice(0, 7), +t.dataset.n); irPara("produtos", true); }
       else if (a === "passo") {
         const k = t.dataset.k, passos = { ...(S.perfil.passos || {}) }; passos[k] = !passos[k];
         await API.salvarPerfil({ passos }); S.perfil.passos = passos; irPara("hoje");
@@ -2926,7 +2991,7 @@ e logo depois as cenas, começando de novo na CENA 1. Cada roteiro tem as suas c
       } else if (a === "caixa-cat") { S.caixaCat = t.dataset.cat; desenharCaixa();
       } else if (a === "com-visto") {
         const v = new Set(comVistos()); mudancasComissao().forEach((x) => v.add(assinaturaCom(x)));
-        try { localStorage.setItem("painel-com-visto", JSON.stringify([...v].slice(-300))); } catch (_) {}
+        try { localStorage.setItem(chaveVistos(), JSON.stringify([...v].slice(-300))); } catch (_) {}
         irPara(S.tela, true);
       } else if (a === "vincular") {
         const nome = t.dataset.nome || "", sel = $("#vinc-" + t.dataset.i), v = sel ? sel.value : "";
@@ -2944,6 +3009,14 @@ e logo depois as cenas, começando de novo na CENA 1. Cada roteiro tem as suas c
         if (!ids.length || !confirm(`Tirar ${plural(ids.length, "vídeo pronto", "vídeos prontos")} deste produto da conta? Os arquivos no seu computador não mudam.`)) return;
         for (const i of ids) await API.apagarVideo(i);
         toast("Prontos zerados."); irPara(S.tela, true);
+      } else if (a === "amostra-esgotou" || a === "amostra-voltou") {
+        const am = S.amostras.find((x) => x.id === id), esgotou = a === "amostra-esgotou"; if (!am || esgotou === !!am.esgotada_em) return;
+        const p = esgotou ? { esgotada_em: hojeISO() } : { esgotada_em: null, prazo_postar: prazoNaVolta(am, hojeISO()) };
+        t.disabled = true;
+        try { await API.mudarAmostra(id, p); }
+        catch (e) { t.disabled = false; if (!/esgotada_em/.test(String(e && e.message))) throw e; toast("Falta atualizar o banco: rode o banco.sql no Supabase (coluna esgotada_em).", true); return; }
+        Object.assign(am, p); montarMenu(); irPara("amostras", true); agendarSync(true);
+        toast(esgotou ? "Amostra esgotada: o prazo parou de contar." : am.prazo_postar ? `De volta: postar até ${dataBR(am.prazo_postar)}.` : "Amostra de volta ao teste.");
       } else if (a === "apagar-amostra") {
         await API.apagarAmostra(id); S.amostras = S.amostras.filter((x) => x.id !== id); montarMenu(); irPara("amostras");
       }
