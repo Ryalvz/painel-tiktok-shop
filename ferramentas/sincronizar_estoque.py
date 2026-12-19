@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Sincroniza o estoque de vídeos do Mac com o painel (tabela video_arquivos).
 
-Lê ~/Movies/TikTok Shop/agendar/*.mp4 (prontos) e agendados/AAAA-MM-DD/*.mp4 com data de hoje
+Lê ~/Movies/TikTok Shop/agendar imryanbr/*.mp4 (prontos) e agendados/AAAA-MM-DD/*.mp4 com data de hoje
 em diante (agendados) e manda a lista inteira para a função sincronizar_estoque do Supabase,
-que troca a foto do estoque numa transação só. Se qualquer coisa falhar, nada é mandado ou a
+que troca a foto do estoque numa transação só. Faz isso para cada perfil do TikTok (PERFIS, abaixo),
+um por vez: se a pasta de um perfil falhar, o outro sincroniza normalmente. Se qualquer coisa falhar, nada é mandado ou a
 função desfaz tudo: o painel continua com o último estoque válido.
 
 Uso:
   python3 sincronizar_estoque.py                 # sincroniza
   python3 sincronizar_estoque.py --teste         # só mostra o que mandaria (não chama o Supabase)
-  python3 sincronizar_estoque.py --confirmar-vazio   # aceita zerar o estoque se as pastas estiverem vazias
+  python3 sincronizar_estoque.py --perfil c2 --confirmar-vazio   # aceita zerar o estoque desse perfil
   python3 sincronizar_estoque.py --origem skill-editar
 
 A chave da sincronização fica no Chaves (Keychain) do Mac, serviço "painel-estoque", conta "sync".
@@ -31,6 +32,11 @@ from pathlib import Path
 SUPABASE_URL = os.environ.get("PAINEL_SUPABASE_URL", "https://heajflidlhgmzvhpjtuy.supabase.co")
 CHAVE_PUBLICA = os.environ.get("PAINEL_SUPABASE_PUBLICA", "")   # preenchida pelo instalar_estoque.sh a partir do config.js
 PASTA_PADRAO = Path.home() / "Movies" / "TikTok Shop"
+# (id do perfil no painel, pasta, subpasta dos prontos). "" = perfil principal; "c2" = o id em Meu perfil > Perfis do TikTok.
+PERFIS = [
+    ("", PASTA_PADRAO, "agendar imryanbr"),
+    ("c2", Path.home() / "Movies" / "TikTok Shop achadinhosdoalvz", "agendar achadinhos"),
+]
 KEYCHAIN_SERVICO, KEYCHAIN_CONTA = "painel-estoque", "sync"
 LOG = Path.home() / "Library" / "Logs" / "painel-estoque.log"
 CONFIG = Path.home() / "Library" / "Application Support" / "painel-estoque" / "config.json"
@@ -58,8 +64,8 @@ def eh_video(p: Path) -> bool:
     return p.is_file() and not n.startswith(".") and not n.startswith("~") and p.suffix.lower() in EXTENSOES and ".tmp" not in n.lower()
 
 
-def ler_pastas(raiz: Path, hoje: dt.date):
-    agendar, agendados = raiz / "agendar", raiz / "agendados"
+def ler_pastas(raiz: Path, hoje: dt.date, prontos: str = "agendar imryanbr"):
+    agendar, agendados = raiz / prontos, raiz / "agendados"
     for p in (raiz, agendar, agendados):
         if not p.is_dir():
             raise RuntimeError(f"pasta não encontrada: {p}")
@@ -140,31 +146,28 @@ def log(msg: str):
         pass
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--pasta", default=str(PASTA_PADRAO))
-    ap.add_argument("--teste", action="store_true", help="só mostra o que mandaria")
-    ap.add_argument("--confirmar-vazio", action="store_true")
-    ap.add_argument("--origem", default="mac")
-    ap.add_argument("--hoje", help="AAAA-MM-DD (só para testes)")
-    a = ap.parse_args()
-    hoje = dt.date.fromisoformat(a.hoje) if a.hoje else dt.date.today()
+def sincronizar(conta: str, raiz: Path, pasta_prontos: str, hoje: dt.date, a) -> int:
+    quem = f"[{conta or 'principal'}] "
+    extra = {"p_conta": conta} if conta else {}   # o principal vai sem p_conta
     lido_em = dt.datetime.now(dt.timezone.utc).isoformat()   # hora da leitura: o banco recusa foto mais velha que a atual
 
+    def falhou(erro: str):
+        try:
+            rpc("registrar_falha_estoque", {"p_token": ler_token(), "p_erro": erro[:390], "p_origem": a.origem, **extra}, chave_publica())
+        except Exception as e2:
+            log(f"{quem}não deu para registrar a falha: {e2}")
+
     try:
-        itens, repetidos = ler_pastas(Path(a.pasta).expanduser(), hoje)
+        itens, repetidos = ler_pastas(raiz, hoje, pasta_prontos)
     except Exception as e:
         # não deu para ler as pastas: não manda nada (o painel continua com o último estoque válido)
-        log(f"FALHA leitura: {e}")
+        log(f"{quem}FALHA leitura: {e}")
         if not a.teste:
-            try:
-                rpc("registrar_falha_estoque", {"p_token": ler_token(), "p_erro": f"leitura das pastas: {e}", "p_origem": a.origem}, chave_publica())
-            except Exception as e2:
-                log(f"não deu para registrar a falha: {e2}")
+            falhou(f"leitura das pastas: {e}")
         return 2
 
     prontos = sum(1 for i in itens if i["pasta"] == "agendar")
-    resumo = f"{len(itens)} arquivos ({prontos} prontos, {len(itens) - prontos} agendados)"
+    resumo = f"{quem}{len(itens)} arquivos ({prontos} prontos, {len(itens) - prontos} agendados)"
     if repetidos:
         resumo += f"; repetidos nas duas pastas (contados uma vez): {', '.join(repetidos)}"
     if a.teste:
@@ -172,27 +175,35 @@ def main() -> int:
         log(f"TESTE {resumo} (nada foi enviado)")
         return 0
     if not itens and not a.confirmar_vazio:
-        log("FALHA: pastas vazias; nada enviado. Se estiver certo, rode com --confirmar-vazio.")
-        try:
-            rpc("registrar_falha_estoque", {"p_token": ler_token(), "p_erro": "pastas vazias sem confirmação", "p_origem": a.origem}, chave_publica())
-        except Exception as e2:
-            log(f"não deu para registrar a falha: {e2}")
+        log(f"{quem}FALHA: pastas vazias; nada enviado. Se estiver certo, rode com --confirmar-vazio.")
+        falhou("pastas vazias sem confirmação")
         return 3
     try:
-        token, chave = ler_token(), chave_publica()
-        r = rpc("sincronizar_estoque", {"p_token": token, "p_arquivos": itens, "p_origem": a.origem, "p_confirmar_vazio": bool(a.confirmar_vazio), "p_lido_em": lido_em}, chave)
+        r = rpc("sincronizar_estoque", {"p_token": ler_token(), "p_arquivos": itens, "p_origem": a.origem, "p_confirmar_vazio": bool(a.confirmar_vazio), "p_lido_em": lido_em, **extra}, chave_publica())
         if isinstance(r, dict) and r.get("ok") is False:
             log(f"IGNORADO {resumo}: {r.get('motivo')}")
             return 0
         log(f"OK {resumo} -> {r}")
         return 0
     except Exception as e:
-        log(f"FALHA envio: {e}")
-        try:
-            rpc("registrar_falha_estoque", {"p_token": ler_token(), "p_erro": str(e)[:390], "p_origem": a.origem}, chave_publica())
-        except Exception as e2:
-            log(f"não deu para registrar a falha: {e2}")
+        log(f"{quem}FALHA envio: {e}")
+        falhou(str(e))
         return 1
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--perfil", choices=["principal"] + [c for c, _, _ in PERFIS if c], help="só este perfil (sem isto, todos)")
+    ap.add_argument("--teste", action="store_true", help="só mostra o que mandaria")
+    ap.add_argument("--confirmar-vazio", action="store_true", help="aceita zerar o estoque; pede --perfil")
+    ap.add_argument("--origem", default="mac")
+    ap.add_argument("--hoje", help="AAAA-MM-DD (só para testes)")
+    a = ap.parse_args()
+    if a.confirmar_vazio and not a.perfil:
+        ap.error("--confirmar-vazio precisa de --perfil, para não zerar os dois perfis")
+    hoje = dt.date.fromisoformat(a.hoje) if a.hoje else dt.date.today()
+    alvo = None if not a.perfil else "" if a.perfil == "principal" else a.perfil
+    return max(sincronizar(c, raiz, pr, hoje, a) for c, raiz, pr in PERFIS if alvo is None or c == alvo)
 
 
 if __name__ == "__main__":

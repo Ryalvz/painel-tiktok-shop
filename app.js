@@ -359,10 +359,10 @@
       // null = as tabelas ainda não existem (falta rodar o estoque-videos.sql); erro de rede sobe (o painel mantém o último estoque lido)
       async estoque() {
         const semTabela = (e) => e && (e.code === "42P01" || e.code === "PGRST205" || /does not exist|schema cache/i.test(e.message || ""));
-        const [a, s, ap] = await Promise.all([sb.from("video_arquivos").select("arquivo_id,arquivo,pasta,data_agendada,produto_arquivo"),
-          sb.from("estoque_sync").select("*").eq("user_id", uid).maybeSingle(), sb.from("produto_apelidos").select("apelido,produto_chave,nome")]);
+        const [a, s, ap] = await Promise.all([sb.from("video_arquivos").select("*"),
+          sb.from("estoque_sync").select("*").eq("user_id", uid), sb.from("produto_apelidos").select("apelido,produto_chave,nome")]);
         for (const r of [a, s, ap]) if (r.error) { if (semTabela(r.error)) return null; throw r.error; }
-        return { arquivos: a.data || [], sync: s.data || null, apelidos: ap.data || [] };
+        return { arquivos: a.data || [], syncs: s.data || [], apelidos: ap.data || [] };   // syncs: uma linha por perfil do TikTok (conta)
       },
       async salvarApelido(x) { ok(await sb.from("produto_apelidos").upsert({ ...x, user_id: uid }, { onConflict: "user_id,apelido" })); },
       async desfazerApelido(apelido) { ok(await sb.from("produto_apelidos").delete().eq("user_id", uid).eq("apelido", apelido)); },
@@ -570,7 +570,7 @@
   /* =============================================================
      ESTADO E LEITURA
      ============================================================= */
-  const S = { user: null, perfil: null, brutos: [], pedidos: [], produtos: {}, importacoes: [], amostras: [], tela: "hoje", mes: null, filtroCat: "todas", busca: "", ordem: "c30", diaVideos: hojeISO(), videosDia: [], videosHoje: [], ultimo: "", janela: 14 };
+  const S = { user: null, perfil: null, brutos: [], pedidos: [], produtos: {}, importacoes: [], amostras: [], tela: "hoje", mes: null, filtroCat: "todas", busca: "", ordem: "c30", diaVideos: hojeISO(), diaRef: hojeISO(), videosDia: [], videosHoje: [], ultimo: "", janela: 14 };
 
   function enriquecer(p) {
     const cat = catStatus(p.status), itens = +p.itens || 0, rb = +p.reembolsados || 0;
@@ -704,14 +704,18 @@
      Alerta só para produto com PUBLICAÇÃO PLANEJADA (vídeo na agenda que ainda vai acontecer, ou arquivo
      em agendados/ de hoje em diante). Produto que só aparece no histórico de 14 dias ou em plano que já passou: mostra, sem alerta. */
   const ESTOQUE_VELHO_H = 3, ESTOQUE_SEM_AVISO_H = 24;   // depois de 3 h avisa que está desatualizado; depois de 24 h não gera alerta de estoque
-  function situacaoEstoque() {
+  // Cada perfil do TikTok tem as suas pastas no Mac e a sua sincronização (conta "" = principal). "Todos" junta os perfis.
+  const visaoEstoque = () => (!temContas() ? [""] : S.conta === "*" ? ["", ...contas().map((c) => c.id)] : [S.conta || ""]);
+  const syncsEstoque = (l) => ((S.est && (S.est.syncs || (S.est.sync ? [S.est.sync] : []))) || []).filter((x) => l.includes(x.conta || ""));
+  function situacaoEstoque(l = visaoEstoque()) {
     if (S.estSemTabela) return { ok: false, motivo: "sem-tabela" };
     if (!S.est) return { ok: false, motivo: S.estErro ? "erro" : "carregando" };
-    const s = S.est.sync;
-    if (!s || !s.ultima_ok) return { ok: false, motivo: "nunca", s };
+    const todas = syncsEstoque(l), boas = todas.filter((x) => x.ultima_ok).sort((a, b) => new Date(a.ultima_ok) - new Date(b.ultima_ok));
+    const ruim = todas.find((x) => x.ultimo_erro && x.ultima_tentativa && (!x.ultima_ok || x.ultima_tentativa > x.ultima_ok));
+    if (!boas.length) return { ok: false, motivo: "nunca", ruim };
+    const s = boas[0];   // com vários perfis, vale a sincronização mais antiga
     const horas = (Date.now() - new Date(s.ultima_ok)) / 36e5;
-    return { ok: true, s, horas, velho: horas > ESTOQUE_VELHO_H, avisa: horas <= ESTOQUE_SEM_AVISO_H,
-      falhou: !!(s.ultimo_erro && s.ultima_tentativa && s.ultima_tentativa > s.ultima_ok), erroLeitura: S.estErro };
+    return { ok: true, s, boas, ruim, horas, velho: horas > ESTOQUE_VELHO_H, avisa: horas <= ESTOQUE_SEM_AVISO_H, falhou: !!ruim, erroLeitura: S.estErro };
   }
   // Quantos vídeos do mesmo produto por dia o plano usa (Meu perfil). 0 = sem limite: a previsão conta 1 por dia.
   const porDiaProduto = () => { const m = +((S.perfil || {}).max_produto); return m > 0 ? m : 1; };
@@ -750,9 +754,21 @@
     }
     return dias;
   }
+  // Em "Todos": soma os vídeos, mas o "cobre" é o do perfil que acaba primeiro (vídeo de um perfil não cobre o dia do outro)
   function estoqueVideos() {
-    if (!estoqueDaVisao()) return [];   // as pastas do Mac (agendar/agendados) são do perfil principal
-    const sit = situacaoEstoque(); if (!sit.ok) return [];   // sem foto válida: não mostra zero nem gera alerta
+    const l = visaoEstoque(); if (l.length === 1) return estoqueDe(l[0]);
+    const m = new Map();
+    l.forEach((conta) => estoqueDe(conta).forEach((g) => { if (!m.has(g.chave)) m.set(g.chave, []); m.get(g.chave).push({ ...g, texto: `${nomeConta(conta)}: ${g.texto}` }); }));
+    return [...m.values()].map((gs) => {
+      const vivos = gs.filter((g) => g.planejado || g.disponivel > 0), soma = (k) => gs.reduce((t, g) => t + g[k], 0);
+      const pior = (vivos.length ? vivos : gs).slice().sort((a, b) => b.alerta - a.alerta || b.planejado - a.planejado || a.dias - b.dias)[0];
+      return { ...pior, pior, nomes: new Set(gs.flatMap((g) => [...g.nomes])), prontos: soma("prontos"), agendados: soma("agendados"), disponivel: soma("disponivel"), postados: soma("postados") };
+    }).sort(ordemEstoque);
+  }
+  const ordemEstoque = (a, b) => (a.planejado === b.planejado ? 0 : a.planejado ? -1 : 1) || a.dias - b.dias || b.postados - a.postados || a.nome.localeCompare(b.nome);
+  function estoqueDe(conta) {
+    const doPerfil = (x) => !temContas() || (x.conta || "") === conta;
+    const sit = situacaoEstoque([conta]); if (!sit.ok) return [];   // sem foto válida: não mostra zero nem gera alerta
     const h = hojeISO(), ini = somaDias(h, -13), porDia = porDiaProduto(), produto = mapaProdutos(), grupos = new Map();
     const agora = new Date(), agoraHM = `${pad(agora.getHours())}:${pad(agora.getMinutes())}`;
     const grupo = (nome) => {
@@ -760,13 +776,13 @@
       if (!grupos.has(k)) grupos.set(k, { chave: k, nome: p ? p.nome : nome, vinculado: !!p, nomes: new Set(), prontos: 0, agPorDia: new Map(), postados: 0, noArHoje: 0, ativo: false, planejadosAgenda: 0 });
       const g = grupos.get(k); g.nomes.add(nome); return g;
     };
-    (S.est.arquivos || []).forEach((a) => {
+    (S.est.arquivos || []).filter(doPerfil).forEach((a) => {
       const g = grupo(a.produto_arquivo);
       if (a.pasta === "agendar") g.prontos++;
       else if (a.data_agendada && a.data_agendada >= h) g.agPorDia.set(a.data_agendada, (g.agPorDia.get(a.data_agendada) || 0) + 1);
     });
     // agenda do painel: só para histórico, "está no plano" e "o agendado de hoje já foi ao ar". Nome desconhecido fica de fora.
-    (S.vidsRec || []).filter((v) => v.status !== "editado").forEach((v) => {
+    (S.vidsRec || []).filter((v) => v.status !== "editado" && doPerfil(v)).forEach((v) => {
       if (!produto(v.produto)) return;
       const g = grupo(v.produto), st = stEf(v);
       if (v.data >= ini) g.ativo = true;
@@ -783,7 +799,7 @@
       const planejado = g.vinculado && (g.planejadosAgenda > 0 || agendados > 0);
       const situacao = planejado ? "planejado" : disponivel > 0 ? "estoque" : "historico";   // historico = sem estoque e sem plano: nunca alerta
       return { ...g, agendados, disponivel, dias, ate, porDia, texto, planejado, situacao, alerta: planejado && dias < 3 && sit.avisa };
-    }).filter((g) => g.disponivel > 0 || g.ativo).sort((a, b) => (a.planejado === b.planejado ? 0 : a.planejado ? -1 : 1) || a.dias - b.dias || b.postados - a.postados || a.nome.localeCompare(b.nome));
+    }).filter((g) => g.disponivel > 0 || g.ativo).sort(ordemEstoque);
   }
   // Comissão (% sobre as vendas) dos últimos 5 dias de pedidos contra os 30 dias antes disso, por produto
   function mudancasComissao() {
@@ -819,7 +835,8 @@
     const meta = +a.meta_videos || 0;
     return { post, ped, meta, bateu: meta > 0 && post >= meta };
   }
-  const textoEstoque = (g) => `${g.texto}. Em estoque: ${plural(g.prontos, "pronto", "prontos")} e ${plural(g.agendados, "agendado", "agendados")}, para ${plural(g.porDia, "vídeo", "vídeos")} por dia no plano: edite ou grave mais.`;
+  const textoEstoque = ({ pior, ...todo }) => textoEstoqueDe(pior || todo);   // em "Todos", o aviso fala só do perfil que está ficando sem
+  const textoEstoqueDe = (g) => `${g.texto}. Em estoque: ${plural(g.prontos, "pronto", "prontos")} e ${plural(g.agendados, "agendado", "agendados")}, para ${plural(g.porDia, "vídeo", "vídeos")} por dia no plano: edite ou grave mais.`;
   function calcAvisos() {
     // amostra pausada, esgotada ou que bateu o teste sem vender: não pede mais vídeo dela
     const testes = S.amostras.filter(emTeste).map((a) => ({ a, t: testeAmostra(a) })).filter((x) => x.t.bateu);
@@ -889,8 +906,6 @@
   };
   const nomeVisao = () => (S.conta === "*" ? "Todos os perfis" : nomeConta(S.conta || ""));
   const avDaVisao = () => (S.notifs || []).filter(daVisaoAv);
-  // estoque das pastas do Mac: só no perfil principal e em "Todos"
-  const estoqueDaVisao = () => !temContas() || S.conta === "" || S.conta === "*";
   // o banco devolve o jsonb com as chaves em outra ordem: compara sem depender da ordem
   const mesmosDados = (a, b) => { const k = (o) => JSON.stringify(Object.keys(o || {}).sort().map((x) => [x, (o || {})[x]])); return k(a) === k(b); };
   const prefDe = (chave) => { const i = chave.lastIndexOf("#"); return i > 0 ? chave.slice(0, i) : chave; };
@@ -2005,15 +2020,14 @@
   }
   function cardEstoque() {
     const sit = situacaoEstoque(), topo = (sub) => `<div class="card-topo"><h2>Estoque de vídeos por produto</h2><span class="sub">${sub}</span></div>`;
-    if (!estoqueDaVisao()) return `<div class="card">${topo("prontos e agendados, pelos arquivos do Mac")}<p class="vazio">O estoque vem das pastas do Mac, que são do ${esc(nomeConta(""))}. Veja em ${esc(nomeConta(""))} ou em Todos os perfis.</p></div>`;
     if (!sit.ok) {
-      const msg = { "sem-tabela": "Falta criar as tabelas do estoque no Supabase (arquivo estoque-videos.sql).", nunca: "O estoque ainda não foi sincronizado. Ele atualiza sozinho quando o Claude edita ou agenda vídeos, e a cada 30 minutos pelo Mac.",
+      const msg = { "sem-tabela": "Falta criar as tabelas do estoque no Supabase (arquivo estoque-videos.sql).", nunca: sit.ruim ? `A sincronização do Mac falhou: ${esc(sit.ruim.ultimo_erro)}. Ela tenta de novo a cada 30 minutos.` : contaAtiva() ? `Ainda não chegou nenhuma leitura das pastas do ${esc(nomeConta(contaAtiva()))}. Ela é feita pelo Mac a cada 30 minutos.` : "O estoque ainda não foi sincronizado. Ele atualiza sozinho quando o Claude edita ou agenda vídeos, e a cada 30 minutos pelo Mac.",
         erro: `Não deu para ler o estoque agora (${esc(S.estErro || "")}). Tente de novo em alguns minutos.`, carregando: "Carregando o estoque..." }[sit.motivo];
       return `<div class="card">${topo("prontos e agendados, pelos arquivos do Mac")}<p class="vazio">${msg}</p></div>`;
     }
     const est = estoqueVideos(), alertas = [];
     if (sit.velho) alertas.push(`<div class="aviso"><span><b>Estoque desatualizado.</b> A última sincronização foi ${quandoBR(sit.s.ultima_ok)}${sit.avisa ? "" : ". Com mais de 24 h, os avisos de estoque ficam pausados até sincronizar de novo"}. Confira se o Mac está ligado e a rotina de 30 minutos ativa.</span></div>`);
-    if (sit.falhou) alertas.push(`<div class="aviso"><span><b>A última sincronização falhou</b> (${quandoBR(sit.s.ultima_tentativa)}: ${esc(sit.s.ultimo_erro)}). Os números abaixo são da última que deu certo.</span></div>`);
+    if (sit.falhou) alertas.push(`<div class="aviso"><span><b>A última sincronização falhou</b> (${verTodos() ? esc(nomeConta(sit.ruim.conta || "")) + ", " : ""}${quandoBR(sit.ruim.ultima_tentativa)}: ${esc(sit.ruim.ultimo_erro)}). Os números abaixo são da última que deu certo.</span></div>`);
     if (sit.erroLeitura) alertas.push(`<div class="aviso"><span>Não deu para ler o estoque agora. Mostrando o último lido.</span></div>`);
     const ops = opcoesProduto(), selProd = (i) => `<select id="vinc-${i}" class="vinc-sel"><option value="">Vincular a...</option>${ops.map(([k, n]) => `<option value="${esc(k)}">${esc(n.slice(0, 60))}</option>`).join("")}<option value="novo">Produto sem venda (usar este nome)</option></select>`;
     const SIT = { planejado: '<span class="selo">planejado</span>', estoque: '<span class="sub">sem plano</span>' };
@@ -2023,13 +2037,29 @@
       <td>${SIT[g.situacao] || ""}</td><td class="num">${g.prontos}</td><td class="num">${g.agendados}</td><td class="num"><b>${g.disponivel}</b></td>
       <td>${g.vinculado ? `<span class="selo ${g.alerta ? "desce" : ""}">${g.texto}</span>` : `<span class="sub">${g.texto}</span>`}</td><td class="num">${g.postados}</td></tr>`).join("");
     return `<div class="card">${topo(`atualizado ${quandoBR(sit.s.ultima_ok)}${sit.velho ? ' · <span class="selo desce">desatualizado</span>' : ""}`)}${alertas.join("")}
+      ${verTodos() && sit.boas.length > 1 ? `<p class="frase">Soma dos perfis: ${sit.boas.slice().sort((a, b) => ((a.conta || "") < (b.conta || "") ? -1 : 1)).map((x) => `<b>${esc(nomeConta(x.conta || ""))}</b> ${plural(x.total || 0, "vídeo", "vídeos")}`).join(" e ")}. "Cobre" mostra o perfil que acaba primeiro.</p>` : ""}
       ${tab.length ? `<div class="tabela-caixa"><table><thead><tr><th>Produto</th><th>Situação</th><th class="num">Prontos</th><th class="num">Agendados</th><th class="num">Estoque</th><th>Cobre</th><th class="num">Postados 14 dias</th></tr></thead><tbody>${linhas}</tbody></table></div>`
         : '<p class="vazio">Nenhum vídeo pronto ou agendado nas pastas do Mac.</p>'}
       ${vincs.length ? `<details class="frase vinculos"><summary><b>Vínculos salvos (${vincs.length})</b>: confira e desfaça um vínculo errado</summary><ul style="list-style:none;padding:0;margin:6px 0 0">${vincs.map((a) => `<li class="vinc" style="margin:0 0 6px"><span>${esc(a.apelido)}</span> <span class="sub">conta como</span> <b title="${esc(a.nome || "")}">${esc((a.nome || a.produto_chave).slice(0, 60))}</b> <button class="link" type="button" data-acao="desvincular" data-apelido="${esc(a.apelido)}" data-nome="${esc((a.nome || a.produto_chave).slice(0, 60))}">Desfazer</button></li>`).join("")}</ul></details>` : ""}
       ${hist.length ? `<p class="frase"><b>Sem estoque e sem publicação planejada</b> (aparecem só pelo histórico de 14 dias ou por um plano que já passou; não geram alerta): ${hist.map((g) => esc(g.nome)).join(", ")}.</p>` : ""}
       <p class="frase">Prontos = arquivos na pasta agendar. Agendados = arquivos em agendados com data de hoje em diante. Estoque = prontos + agendados. "Cobre" conta ${plural(porDiaProduto(), "vídeo", "vídeos")} do produto por dia (Meu perfil). Postados é só histórico do que passou pelo agendador e não entra na conta. Alerta só para produto <b>planejado</b> (na agenda de hoje em diante ou com arquivo em agendados) que cobre menos de 3 dias. Nome "sem vínculo" não é somado a nenhum produto até você vincular. Vinculou errado? Abra <b>Vínculos salvos</b> e clique em <b>Desfazer</b>: o nome volta como "sem vínculo" e você vincula de novo.</p></div>`;
   }
+  // Painel aberto de um dia para o outro: a agenda que estava em "hoje" passa para o dia novo (dia escolhido na mão fica)
+  function virouDia() {
+    const h = hojeISO(); if (S.diaRef === h) return false;
+    if (S.diaVideos === S.diaRef) S.diaVideos = h;
+    S.diaRef = h; S.vidsRecEm = 0; return true;
+  }
+  function conferirDia() {
+    if (document.visibilityState !== "visible" || !S.user || !S.perfil || $("#app").hidden || S.diaRef === hojeISO()) return;
+    const at = document.activeElement, c = $("#conteudo");
+    if (at && c.contains(at) && /^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName)) return;   // está preenchendo: confere de novo daqui a pouco
+    virouDia(); if (S.tela === "hoje" || S.tela === "videos") irPara(S.tela, true);
+  }
+  setInterval(conferirDia, 30000);
+  document.addEventListener("visibilitychange", () => { if (S.tela !== "hoje") conferirDia(); });   // o Hoje já se redesenha ao voltar
   async function telaVideos(el) {
+    virouDia();
     S.videosDia = await API.videos(S.diaVideos, S.diaVideos); await carregarRecentes();
     const cardEst = cardEstoque();
     const nomes = [...new Set(analiseProdutos().lista.map((x) => x.nome))];
@@ -2046,7 +2076,7 @@
     const itens = lista.map((x, k) => { const tem = (naAgenda.get(x.produto) || 0) > 0; if (tem) naAgenda.set(x.produto, naAgenda.get(x.produto) - 1);
       return `<li class="${tem ? "ok" : ""}"><span class="n">${k + 1}</span><span class="hora">${horasSug[k] || "--:--"}</span><span class="prod" title="${esc(x.produto)}"><b>${esc(x.produto)}</b>${x.tag ? `<em>${esc(x.tag)}</em>` : ""}</span><span class="bl bl-${x.bloco}">${ROT[x.bloco] || "Teste"}</span>${tem ? '<span class="ja">na agenda</span>' : passado ? "" : `<button class="x mais" type="button" data-acao="sug-add" data-k="${k}" aria-label="Pôr na agenda" title="Pôr na agenda">+</button>`}</li>`; }).join("");
     const falta = sug.N - lista.length;
-    const cardSug = passado ? "" : `<div class="card sugestao-dia"><div class="card-topo"><h2>Sugestão do dia</h2><span class="sub">${sug.N} vídeos${sug.comecando ? " de teste" : ` · ${sug.nP} principais, ${sug.nC} com vendas, ${sug.nT} testes`}</span><span class="espaco"></span>${lista.length ? `<button class="btn sec pequeno" type="button" data-acao="sug-copiar" data-dia="${S.diaVideos}" title="Copia a sugestão para colar no Claude na hora de agendar">Copiar pro Claude</button>` : ""}${lista.length ? `<button class="btn pequeno" type="button" data-acao="sug-lancar">Lançar na agenda de ${S.diaVideos === hojeISO() ? "hoje" : dataBR(S.diaVideos)}</button>` : ""}</div>
+    const cardSug = passado ? `<div class="aviso"><span>Você está vendo o dia ${dataBR(S.diaVideos)}, que já passou. A sugestão aparece de hoje em diante.</span><button class="btn pequeno" type="button" data-acao="videos-hoje">Ver hoje</button></div>` : `<div class="card sugestao-dia"><div class="card-topo"><h2>Sugestão do dia</h2><span class="sub">${sug.N} vídeos${sug.comecando ? " de teste" : ` · ${sug.nP} principais, ${sug.nC} com vendas, ${sug.nT} testes`}</span><span class="espaco"></span>${lista.length ? `<button class="btn sec pequeno" type="button" data-acao="sug-copiar" data-dia="${S.diaVideos}" title="Copia a sugestão para colar no Claude na hora de agendar">Copiar pro Claude</button>` : ""}${lista.length ? `<button class="btn pequeno" type="button" data-acao="sug-lancar">Lançar na agenda de ${S.diaVideos === hojeISO() ? "hoje" : dataBR(S.diaVideos)}</button>` : ""}</div>
         ${lista.length ? `<ol class="sug-lista">${itens}</ol>` : '<p class="vazio">Ainda sem sugestão. Cadastre em Amostras os produtos que quer testar, ou importe seus pedidos.</p>'}
         ${falta > 0 && lista.length ? `<p class="frase">Faltam ${falta} para completar os ${sug.N}: ${sug.comecando ? "cadastre mais produtos para testar em Amostras" : "cadastre amostras (testes) ou importe mais pedidos"}.</p>` : ""}
         <p class="frase">A quantidade vem de "Vídeos por dia" em Meu perfil. Principais = o que mais te paga; com vendas = já vendeu e está subindo; testes = amostras e produtos novos.</p></div>`;
@@ -2968,6 +2998,7 @@ e logo depois as cenas, começando de novo na CENA 1. Cada roteiro tem as suas c
       else if (a === "desfazer-esgotado") { await marcarEsgotado(t.dataset.id, false); }
       else if (a === "lancar-plano") { t.disabled = true; await lancarPlano(); }
       else if (a === "sug-copiar") { const txt = textoSugestao(t.dataset.dia || hojeISO()); try { await navigator.clipboard.writeText(txt); toast("Sugestão copiada. Cole no Claude junto com o pedido de agendar."); } catch (_) { const ta = document.createElement("textarea"); ta.value = txt; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); toast("Sugestão copiada. Cole no Claude junto com o pedido de agendar."); } catch (__) { toast("Não consegui copiar.", true); } ta.remove(); } }
+      else if (a === "videos-hoje") { S.diaVideos = hojeISO(); irPara("videos", true); }
       else if (a === "sug-lancar") { t.disabled = true; await lancarPlano(S.diaVideos); }
       else if (a === "sug-add") { const x = (S._sug || [])[+t.dataset.k]; if (x) { t.disabled = true; await lancarPlano(S.diaVideos, [x]); } }
       else if (a === "status-video") {

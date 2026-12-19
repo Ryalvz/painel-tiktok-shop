@@ -20,6 +20,8 @@ await db.exec(`
 create schema auth; create schema extensions;
 create table auth.users (id uuid primary key, email text);
 insert into auth.users values ('${A}', 'ryan@teste.local'), ('${B}', 'outra@teste.local');
+create table public.perfis (user_id uuid primary key, contas jsonb not null default '[]');
+insert into public.perfis values ('${A}', '[{"id":"c2","nome":"@extra"}]'), ('${B}', '[]');
 create role anon nologin; create role authenticated nologin;
 create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
 grant usage on schema public, auth, extensions to anon, authenticated;
@@ -80,6 +82,17 @@ await t("falha registrada não mexe no estoque", async () => {
 });
 await t("falha com chave errada é recusada", () => comoAnon(() => erro("select public.registrar_falha_estoque($1, 'x')", ["f".repeat(64)], "inválida")));
 await t("lista vazia com confirmação zera", async () => { await comoAnon(() => db.query("select public.sincronizar_estoque($1, '[]'::jsonb, 'teste', true)", [TOK])); igual(await contar(), 0, "zerou"); await comoAnon(() => sync(TOK, lista)); });
+
+// ---- POR PERFIL DO TIKTOK ----
+const syncC = (conta, arr, conf = false) => db.query("select public.sincronizar_estoque(p_token => $1, p_arquivos => $2::jsonb, p_conta => $3, p_confirmar_vazio => $4) r", [TOK, JSON.stringify(arr), conta, conf]);
+const porConta = async (c) => +(await um("select count(*) n from public.video_arquivos where user_id=$1 and conta=$2", [A, c])).n;
+await t("perfil extra: grava só o dele, mesmo com arquivo de nome igual", async () => { await comoAnon(() => syncC("c2", [lista[0], arq("Pelicula 1.mp4", "agendar")])); igual([await porConta(""), await porConta("c2")], [3, 2], "contas"); });
+await t("sincronizar o principal não mexe no extra", async () => { await comoAnon(() => sync(TOK, lista)); igual([await porConta(""), await porConta("c2")], [3, 2], "contas"); });
+await t("extra vazio sem confirmação é recusado e nada muda", async () => { await comoAnon(() => erro("select public.sincronizar_estoque(p_token => $1, p_arquivos => '[]'::jsonb, p_conta => 'c2')", [TOK], "lista vazia")); igual([await porConta(""), await porConta("c2")], [3, 2], "contas"); });
+await t("falha do extra não marca o principal", async () => { await comoAnon(() => db.query("select public.registrar_falha_estoque(p_token => $1, p_erro => 'x', p_conta => 'c2')", [TOK])); const r = (await db.query("select conta, ultimo_erro from public.estoque_sync where user_id=$1 order by conta", [A])).rows; igual(r, [{ conta: "", ultimo_erro: null }, { conta: "c2", ultimo_erro: "x" }], "sync"); });
+await t("perfil que não existe é recusado", () => comoAnon(() => erro("select public.sincronizar_estoque(p_token => $1, p_arquivos => '[]'::jsonb, p_conta => 'c9')", [TOK], "não existe")));
+await t("rodar o SQL de novo com dois perfis não perde nada", async () => { await db.exec(SQL); igual([await porConta(""), await porConta("c2")], [3, 2], "contas"); });
+await t("extra vazio com confirmação zera só ele", async () => { await comoAnon(() => syncC("c2", [], true)); igual([await porConta(""), await porConta("c2")], [3, 0], "contas"); await db.query("delete from public.estoque_sync where conta='c2'"); });
 
 // ---- O QUE O PAINEL (usuário logado) PODE ----
 await t("logado lê só os próprios arquivos e a própria situação", () => comoUsuario(A, async () => { igual(+(await um("select count(*) n from public.video_arquivos")).n, 3, "arquivos"); igual(+(await um("select count(*) n from public.estoque_sync")).n, 1, "sync"); }));

@@ -9,8 +9,8 @@
 --   launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.imryanbr.painel-estoque.plist
 -- =============================================================
 begin;
-drop function if exists public.sincronizar_estoque(text, jsonb, text, boolean, timestamptz);
-drop function if exists public.registrar_falha_estoque(text, text, text);
+drop function if exists public.sincronizar_estoque(text, jsonb, text, boolean, timestamptz, text);
+drop function if exists public.registrar_falha_estoque(text, text, text, text);
 drop function if exists public.gerar_token_estoque(text);
 drop function if exists public.revogar_token_estoque(text);
 drop function if exists public._dono_token_estoque(text);
